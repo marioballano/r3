@@ -73,7 +73,7 @@ export class Hud {
           h('kbd', {}, 'Alt ←'),
           'back ',
           h('kbd', {}, '?'),
-          'help ',
+          'clippy ',
         ),
         this.mute,
       ),

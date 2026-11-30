@@ -146,7 +146,8 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 | `I` | Inspector |
 | `:`, `~` or `` ` `` | open the drop-down r2 console |
 | `Alt ←` / `Alt →`, `Backspace` | back / forward |
-| `T` · `H` · `?` | cinematic tour · overview · help |
+| `T` · `H` | cinematic tour · overview |
+| `?` · `F1` | summon or dismiss r2clippy · show controls |
 | `Esc` | close the console or back out (core/constellation → city, clear focus) |
 
 ### The shell
@@ -166,6 +167,14 @@ Meta commands: `:tour`, `:home`, `:drone`, `:open`, `:music on|off|vol N`, `:fx 
 
 Once a binary is loaded the session runs with `cfg.sandbox=true`, so shell escapes (`!`) and file access are
 blocked. `q` and visual modes are intercepted.
+
+### r2clippy
+
+Press `?` to summon a flying paperclip and press it again to dismiss it. Clippy follows the camera and flies between all four corners above the HUD. When summoned and idle, it fetches a fortune with `fo` up to once every 24 seconds, even with r2ai installed. It uses built-in fortunes when radare2 supplies none.
+
+If the session lists the native r2ai plugin, open the console with `:` and send a plain `r2ai <question>` request. Plain prompts run in query mode. r2clippy shows replies in order once the console closes and polls `r2ai-sqq` every three seconds while summoned, with `r2ai-sj` as a fallback for older plugin builds. WebAssembly sessions use fortunes.
+
+Clippy leans in and reads new messages aloud, then flies back when it finishes. It prefers natural, premium, or enhanced English voices available on the device. Use the play or stop button in the bubble to control speech, or the HUD’s audio control to mute it. Bubbles fade after a pause. Click Clippy or choose **Clippy reply history** in the palette to reopen a reply. Scroll inside long replies and use the arrows to browse the current session's history.
 
 ## Headset (WebXR)
 

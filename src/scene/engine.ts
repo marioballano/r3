@@ -119,6 +119,7 @@ export class Engine {
   idleOrbit = true;
   rig: { update(dt: number): void } | null = null;
   xr: XRHooks | null = null;
+  renderDesktopOverlay?: Updater;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: XR_BROWSER, powerPreference: 'high-performance', stencil: false, depth: true });
@@ -279,6 +280,7 @@ export class Engine {
       if (this.rig) this.rig.update(dt);
       else this.controls.update(dt);
       this.composer.render(dt);
+      this.renderDesktopOverlay?.(dt, this.time);
       this.trackPerf(dt);
     });
   }

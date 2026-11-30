@@ -14,6 +14,7 @@ import type { Tower } from './scene/city';
 import { BlockRoom, InteriorPlan, type RoomArrival, type RoomExit } from './scene/interior';
 import { functionStrings } from './scene/entryvista';
 import { Hud } from './ui/hud';
+import { Clippy } from './ui/clippy';
 import { Shell } from './ui/terminal';
 import { showPicker } from './ui/picker';
 import { Inspector } from './ui/inspector';
@@ -67,6 +68,7 @@ const KEYS_HELP: [string, string][] = [
   ['I', 'toggle the Inspector (disasm · pseudo-C · xrefs · info)'],
   ['Alt ← / Alt →', 'back / forward through your navigation history'],
   [':  ~', 'open the r2 console'],
+  ['?', 'summon or dismiss r2clippy'],
   ['Esc', 'close the console or back out (core/constellation → city, clear focus)'],
   ['H  T', 'overview · cinematic tour'],
 ];
@@ -75,6 +77,7 @@ class App {
   ui = document.getElementById('ui')!;
   world: World;
   hud!: Hud;
+  clippy!: Clippy;
   shell!: Shell;
   inspector!: Inspector;
   palette!: Palette;
@@ -185,6 +188,7 @@ class App {
   private mountHud() {
     if (this.hud) return;
     this.hud = new Hud(this.ui);
+    this.clippy = new Clippy(this.ui, this.world.engine, () => this.shell.isOpen);
     this.shell = new Shell(this.ui);
     this.shell.onSubmit = (c) => this.dispatch(c);
     this.shell.complete = (w) => this.complete(w);
@@ -247,6 +251,7 @@ class App {
   async openBinary(path: string) {
     this.mountHud();
     this.ready = false;
+    this.clippy.connect(null);
     this.roomTrail = [];
     this.plans.clear();
     this.pendingRoomPlans.clear();
@@ -267,9 +272,10 @@ class App {
     this.sel = null;
     this.inspector.toggle(false, false);
     let sock: R2Client;
+    const native = nativeConfig();
     try {
       this.hud.setView('LOADING ENGINE');
-      sock = nativeConfig() ? await createNativeClient(nativeConfig()!) : new R2Socket();
+      sock = native ? await createNativeClient(native) : new R2Socket();
       this.sock = sock;
     } catch (e) {
       this.hud.logLine(`✖ ${(e as Error).message}`);
@@ -313,6 +319,7 @@ class App {
       this.ready = true;
       if (m.seek !== null) this.setSeekUi(m.seek);
       this.nav.push({ view: 'city', fi: null, addr: null });
+      if (this.sock === sock) this.clippy.connect(sock, native?.mode === 'wasm');
     };
     sock.on.error = (msg) => {
       audio.error();
@@ -329,10 +336,13 @@ class App {
       }
     };
     sock.on.close = () => {
-      if (this.sock === sock) this.hud.logLine('✖ link lost');
+      if (this.sock === sock) {
+        this.clippy.connect(null);
+        this.hud.logLine('✖ link lost');
+      }
     };
     try {
-      await sock.open(path, nativeConfig()?.analysis);
+      await sock.open(path, native?.analysis);
     } catch (e) {
       sock.on.error?.((e as Error).message);
     }
@@ -1050,6 +1060,9 @@ class App {
     cmd('Back to the city', 'Esc', () => this.toCity());
     cmd('Toggle Inspector', 'I', () => this.inspector.toggle());
     cmd('Open r2 shell', ':', () => this.shell.toggle(true));
+    cmd('Toggle r2clippy', '?', () => this.clippy.toggle());
+    if (this.clippy.hasHistory) cmd('Clippy reply history', 'r2ai', () => this.clippy.openHistory());
+    cmd('Show controls', 'F1', () => this.toggleHelp());
     cmd('Open another binary', ':open', () => this.pick());
     cmd('Entropy halo', 'p=e', () => this.world.focusEntropy());
     cmd('String nebula', 'iz', () => this.world.pulseStrings());
@@ -1116,9 +1129,11 @@ class App {
       this.shell.write('\x1b[33manalysis in progress… hold on\x1b[0m\n');
       return;
     }
-    const r = await this.sock.cmd(cmd, this.shell.cols);
+    const client = this.sock;
+    const r = await client.cmd(await this.clippy.prepareCommand(client, cmd), this.shell.cols);
     if (r.text) this.shell.write(r.text.endsWith('\n') ? r.text : r.text + '\n');
     if (r.err) audio.error();
+    else void this.clippy.commandReply(client, cmd, r.text);
     const head = cmd.split(/[\s@~;]/)[0];
     const at = cmd.match(/@\s*(\S+)/);
     const target = at ? await this.resolve(at[1]) : (r.seek ?? this.seek);
@@ -1269,7 +1284,7 @@ class App {
     }
     const rows = KEYS_HELP.map(([k, d]) => `<div class="hk"><kbd>${esc(k)}</kbd><span>${esc(d)}</span></div>`).join('');
     this.helpEl = corners(h('div', { class: 'panel helpbox' }));
-    this.helpEl.innerHTML += `<div class="ptitle">// CONTROLS</div>${rows}<div class="hint">press ? to close</div>`;
+    this.helpEl.innerHTML += `<div class="ptitle">// CONTROLS</div>${rows}<div class="hint">F1 or Esc to close</div>`;
     this.helpEl.onclick = () => this.toggleHelp();
     this.ui.append(this.helpEl);
   }
@@ -1305,8 +1320,15 @@ class App {
     const w = this.world;
     const drone = w.rig.mode === 'drone';
     if (k === '/') return (e.preventDefault(), this.palette.open());
-    if (k === '?') return this.toggleHelp();
+    if (k === '?' || k === 'F1') {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (k === '?') this.clippy.toggle();
+      else this.toggleHelp();
+      return;
+    }
     if (k === 'Escape' && this.helpEl) return this.toggleHelp();
+    if (this.clippy.handlesKey(e)) return;
     if (this.onWalkKey(e)) return;
     if (k === 'Escape') {
       if (drone && !w.rig.locked) return w.rig.setMode('orbit');
