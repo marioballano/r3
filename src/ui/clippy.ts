@@ -91,7 +91,8 @@ export class Clippy {
   private addressUntil = 0;
   private lastFortune = -1;
 
-  constructor(private root: HTMLElement, private engine: Engine, private consoleOpen: () => boolean) {
+  constructor(private root: HTMLElement, private engine: Engine, private consoleOpen: () => boolean,
+    private cameraInFlight: () => boolean) {
     this.el.append(this.bubble);
     this.previous.onclick = () => this.pageReply(-1);
     this.next.onclick = () => this.pageReply(1);
@@ -410,9 +411,11 @@ export class Clippy {
     const reading = !this.el.hidden && (this.hoverBubble || this.el.contains(document.activeElement));
     const now = performance.now();
     const addressing = this.utterance !== null || now < this.addressUntil;
-    const drawn = this.model.render(dt, t, this.summoned, reducedMotion, reading, addressing);
+    const canShowBubble = !this.consoleOpen();
+    const patrol = canShowBubble && this.el.hidden && !addressing && this.engine.idleSeconds > 1.2 && !this.cameraInFlight();
+    const drawn = this.model.render(dt, t, { summoned: this.summoned, still: reducedMotion, reading, addressing, patrol });
     const { head, feet } = this.model;
-    const available = drawn && this.summoned && !this.consoleOpen() && Math.abs(head.x) < 1 && Math.abs(head.y) < 1;
+    const available = drawn && this.summoned && canShowBubble && Math.abs(head.x) < 1 && Math.abs(head.y) < 1;
     if (available && this.nextUnshown < this.replies.length && (!this.showingReply || now >= this.expires)) {
       this.saveReplyPosition();
       this.showReply(this.nextUnshown);
@@ -434,7 +437,8 @@ export class Clippy {
     const bubbleWidth = this.bubble.offsetWidth;
     const bubbleHeight = this.bubble.offsetHeight;
     const headY = (1 - head.y) * h / 2;
-    const below = headY < bubbleHeight + 12;
+    // Leave extra clearance before returning above the head so idle bobbing can't flip the bubble.
+    const below = headY < bubbleHeight + (this.el.classList.contains('below') ? 28 : 12);
     const x = ((below ? feet.x : head.x) + 1) * w / 2;
     const y = below ? Math.min((1 - feet.y) * h / 2, h - bubbleHeight - 12) : Math.min(headY, h - 12);
     const left = Math.max(12, Math.min(x - bubbleWidth / 2, w - bubbleWidth - 12));

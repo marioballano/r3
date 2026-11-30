@@ -188,7 +188,8 @@ class App {
   private mountHud() {
     if (this.hud) return;
     this.hud = new Hud(this.ui);
-    this.clippy = new Clippy(this.ui, this.world.engine, () => this.shell.isOpen);
+    this.clippy = new Clippy(this.ui, this.world.engine, () => this.shell.isOpen,
+      () => this.world.transitioning || this.world.rig.flying);
     this.shell = new Shell(this.ui);
     this.shell.onSubmit = (c) => this.dispatch(c);
     this.shell.complete = (w) => this.complete(w);

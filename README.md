@@ -170,7 +170,7 @@ blocked. `q` and visual modes are intercepted.
 
 ### r2clippy
 
-Press `?` to summon a flying paperclip and press it again to dismiss it. Clippy follows the camera and flies between all four corners above the HUD. When summoned and idle, it fetches a fortune with `fo` up to once every 24 seconds, even with r2ai installed. It uses built-in fortunes when radare2 supplies none.
+Press `?` to summon a flying paperclip and press it again to dismiss it. Clippy stays in view as you move through scenes and glides between corners above the HUD during idle moments. When summoned and idle, it fetches a fortune with `fo` up to once every 24 seconds, even with r2ai installed. It uses built-in fortunes when radare2 supplies none.
 
 If the session lists the native r2ai plugin, open the console with `:` and send a plain `r2ai <question>` request. Plain prompts run in query mode. r2clippy shows replies in order once the console closes and polls `r2ai-sqq` every three seconds while summoned, with `r2ai-sj` as a fallback for older plugin builds. WebAssembly sessions use fortunes.
 

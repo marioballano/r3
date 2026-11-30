@@ -13,25 +13,24 @@ const FACES = {
 };
 type Face = keyof typeof FACES;
 const IDLE_FACES: Face[] = ['curious', 'thinking', 'bored', 'surprised', 'interested', 'sad'];
-const CORNERS = [[-0.69, -0.55], [0.69, 0.52], [0.69, -0.55], [-0.69, 0.52]];
+const CORNERS = [[-0.69, -0.55], [-0.69, 0.52], [0.69, 0.52], [0.69, -0.55]];
 const CORNER_INTERVAL = 7;
+const CORNER_FLIGHT = 2.1;
 
 function tube(points: number[][], radius: number, material: THREE.Material, segments: number) {
   const curve = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
   return new THREE.Mesh(new THREE.TubeGeometry(curve, segments, radius, 12), material);
 }
 
-/** Fly in world coordinates and use a cropped copy of the scene camera to composite above the HUD. */
+/** Fly in a camera fixed to the HUD and render only the tile around Clippy. */
 export class ClippyModel {
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera();
+  private hudCamera = new THREE.PerspectiveCamera(55, 1, 0.1, 50);
+  private tileCamera = new THREE.PerspectiveCamera();
   private renderer: THREE.WebGLRenderer;
   private body = new THREE.Group();
   private eyes: { eye: THREE.Group; pupil: THREE.Group; brow: THREE.Mesh; browY: number }[] = [];
   private crop = new THREE.Matrix4();
-  private target = new THREE.Vector3();
-  private offset = new THREE.Vector3();
-  private center = new THREE.Vector3();
   private look = new THREE.Matrix4();
   private facing = new THREE.Quaternion();
   private tilt = new THREE.Quaternion();
@@ -40,9 +39,8 @@ export class ClippyModel {
   private pointer = new THREE.Vector2();
   private tile = 0;
   private corner = 0;
+  private cornerTime = 0;
   private flightPhase = 0;
-  private changedCornerAt = 0;
-  private resumeFlightAt = 0;
   private arrival = 0;
   private approach = 0;
   private blinkAt = 0;
@@ -130,16 +128,16 @@ export class ClippyModel {
   }
 
   hit(clientX: number, clientY: number) {
-    if (this.renderer.domElement.hidden) return false;
+    if (this.renderer.domElement.hidden || this.arrival < 0.35) return false;
     this.pointer.set(clientX / window.innerWidth * 2 - 1, 1 - clientY / window.innerHeight * 2);
-    this.ray.setFromCamera(this.pointer, this.engine.camera);
+    this.ray.setFromCamera(this.pointer, this.hudCamera);
     return this.ray.intersectObject(this.body, true).length > 0;
   }
 
-  render(dt: number, t: number, summoned: boolean, still: boolean, reading: boolean, addressing: boolean): boolean {
-    const camera = this.engine.camera;
-    const damp = THREE.MathUtils.damp;
-    const clamp = THREE.MathUtils.clamp;
+  render(dt: number, t: number, { summoned, still, reading, addressing, patrol }: {
+    summoned: boolean; still: boolean; reading: boolean; addressing: boolean; patrol: boolean;
+  }): boolean {
+    const { damp, clamp, lerp, smootherstep } = THREE.MathUtils;
     this.arrival = still ? Number(summoned) : damp(this.arrival, Number(summoned), 6, dt);
     if (!summoned && this.arrival < 0.01) {
       if (this.body.visible) this.hide();
@@ -147,47 +145,50 @@ export class ClippyModel {
     }
 
     if (!this.body.visible) {
-      this.changedCornerAt = t;
       this.corner = 0;
+      this.cornerTime = 0;
       this.flightPhase = 0;
-    } else if (summoned && !still && !reading && !addressing && t >= this.resumeFlightAt && t - this.changedCornerAt >= CORNER_INTERVAL) {
-      this.changedCornerAt = t;
-      this.corner = (this.corner + 1) % CORNERS.length;
+    } else if (summoned && !still && (patrol || this.cornerTime >= CORNER_INTERVAL)) {
+      // A glide already underway can finish when the user starts navigating.
+      this.cornerTime += dt;
+      if (this.cornerTime >= CORNER_INTERVAL + CORNER_FLIGHT) {
+        this.cornerTime -= CORNER_INTERVAL + CORNER_FLIGHT;
+        this.corner = (this.corner + 1) % CORNERS.length;
+      }
     }
-    if (addressing) this.resumeFlightAt = t + 1.4;
     if (!reading) this.flightPhase += dt;
     const phase = this.flightPhase;
-    this.approach = still ? 0 : damp(this.approach, Number(addressing && summoned), 4, dt);
+    const progress = smootherstep(this.cornerTime, CORNER_INTERVAL, CORNER_INTERVAL + CORNER_FLIGHT);
+    const [fromX, fromY] = CORNERS[this.corner];
+    const [toX, toY] = CORNERS[(this.corner + 1) % CORNERS.length];
+    const cornerX = lerp(fromX, toX, progress);
+    const cornerY = lerp(fromY, toY, progress);
+    this.approach = still ? 0 : damp(this.approach, Number(addressing && summoned), 3, dt);
     const motion = still ? 0 : 1;
-    const [cornerX, cornerY] = CORNERS[this.corner];
-    const hop = Math.sin(Math.PI * Math.min(1, t - this.changedCornerAt));
-    const x = summoned ? cornerX * (1 - 0.18 * this.approach) + motion * 0.065 * Math.sin(phase * 0.88) : Math.sign(cornerX) * 1.45;
-    const y = cornerY * (1 - 0.20 * this.approach) + motion * (0.08 * Math.sin(phase * 1.5) + 0.16 * hop);
-    const depth = (summoned ? 7.4 - 2.6 * this.approach : 12) + motion * (1.15 - 0.85 * this.approach) * Math.sin(phase * 0.7);
-    this.target.set(x, y, 0).applyMatrix4(camera.projectionMatrixInverse);
-    this.target.multiplyScalar(-depth / this.target.z).applyQuaternion(camera.quaternion).add(camera.position);
-    if (!this.body.visible || this.body.position.distanceToSquared(camera.position) > 30 ** 2) {
-      this.offset.set(Math.sign(cornerX) * 3.4 * motion, -0.3 * motion, -1.5 * motion).applyQuaternion(camera.quaternion);
-      this.body.position.copy(this.target).add(this.offset);
-      this.body.quaternion.copy(camera.quaternion);
-      this.body.visible = true;
+    const glide = Math.sin(Math.PI * progress);
+    const x = cornerX * (1 - 0.12 * this.approach + 0.58 * (1 - this.arrival)) + motion * 0.035 * Math.sin(phase * 0.88);
+    const y = cornerY * (1 - 0.14 * this.approach) + motion * (0.042 * Math.sin(phase * 1.5) - cornerY * 0.14 * glide);
+    const depth = 7.4 - 2.2 * this.approach + 2.8 * (1 - this.arrival) + motion * 0.47 * Math.sin(phase * 0.7);
+
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const camera = this.hudCamera;
+    if (camera.aspect !== w / h) {
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
     }
-    this.body.position.lerp(this.target, still ? 1 : 1 - Math.exp(-4.5 * dt));
+    this.body.position.set(x, y, 0).applyMatrix4(camera.projectionMatrixInverse);
+    this.body.position.multiplyScalar(-depth / this.body.position.z);
     this.body.scale.setScalar(0.62 * (0.8 + 0.2 * this.arrival));
     this.look.lookAt(camera.position, this.body.position, camera.up);
     this.angles.set(0.1 - 0.18 * this.approach + motion * Math.sin(phase * 1.7) * 0.09, motion * Math.sin(phase * 0.75) * 0.3,
-      motion * (Math.sin(phase * 1.1) * 0.14 + Math.sign(cornerX) * hop * 0.24));
+      motion * (Math.sin(phase * 1.1) * 0.1 + (toX - fromX) * glide * 0.16));
     this.facing.setFromRotationMatrix(this.look).multiply(this.tilt.setFromEuler(this.angles));
-    this.body.quaternion.slerp(this.facing, still ? 1 : 1 - Math.exp(-8 * dt));
+    this.body.quaternion.slerp(this.facing, still || !this.body.visible ? 1 : 1 - Math.exp(-8 * dt));
+    this.body.visible = true;
 
-    camera.updateMatrixWorld();
     this.body.updateMatrixWorld(true);
-    this.center.copy(this.body.position).project(camera);
     const canvas = this.renderer.domElement;
-    const inView = this.center.z > -1 && this.center.z < 1 && Math.abs(this.center.x) < 1.3 && Math.abs(this.center.y) < 1.3;
-    canvas.hidden = !inView;
-    if (!inView) return false;
-
     const face = FACES[addressing ? 'speaking' : t < this.reactUntil ? this.reaction : IDLE_FACES[Math.floor(t / 5.7) % IDLE_FACES.length]];
     if (t > this.blinkAt + 0.16) this.blinkAt = t + 2.7 + Math.random() * 3.4;
     const blink = still || t < this.blinkAt ? 1 : Math.max(0.09, 1 - Math.sin((t - this.blinkAt) * Math.PI / 0.16));
@@ -200,23 +201,22 @@ export class ClippyModel {
       brow.position.y = damp(brow.position.y, browY + face.lift[i] + emphasis, 9, dt);
     });
 
-    const w = window.innerWidth;
-    const h = window.innerHeight;
     const tile = Math.round(clamp(h * 0.45, 240, 520));
     if (tile !== this.tile) {
       this.tile = tile;
       this.renderer.setSize(tile, tile);
     }
-    const cx = (this.center.x + 1) * w / 2;
-    const cy = (1 - this.center.y) * h / 2;
+    const cx = (x + 1) * w / 2;
+    const cy = (1 - y) * h / 2;
+    if (canvas.hidden) canvas.hidden = false;
+    canvas.style.opacity = this.arrival.toFixed(3);
     canvas.style.transform = `translate3d(${(cx - tile / 2).toFixed(1)}px, ${(cy - tile / 2).toFixed(1)}px, 0)`;
     const sx = w / tile;
     const sy = h / tile;
-    this.crop.set(sx, 0, 0, -this.center.x * sx, 0, sy, 0, -this.center.y * sy, 0, 0, 1, 0, 0, 0, 0, 1);
-    this.camera.position.copy(camera.position);
-    this.camera.quaternion.copy(camera.quaternion);
-    this.camera.projectionMatrix.multiplyMatrices(this.crop, camera.projectionMatrix);
-    this.renderer.render(this.scene, this.camera);
+    this.crop.set(sx, 0, 0, -x * sx, 0, sy, 0, -y * sy, 0, 0, 1, 0, 0, 0, 0, 1);
+    this.tileCamera.projectionMatrix.multiplyMatrices(this.crop, camera.projectionMatrix);
+    this.tileCamera.projectionMatrixInverse.copy(this.tileCamera.projectionMatrix).invert();
+    this.renderer.render(this.scene, this.tileCamera);
 
     this.head.set(0, 1.31, 0).applyMatrix4(this.body.matrixWorld).project(camera);
     this.feet.set(0, -1.25, 0).applyMatrix4(this.body.matrixWorld).project(camera);
