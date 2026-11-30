@@ -144,14 +144,15 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 | `M`, `Backspace`, `X` | open or close the building map, go back a room, exit to the street |
 | `[` / `]` | page through a long block summary |
 | `I` | Inspector |
-| `~` or `` ` `` | holographic r2 shell |
+| `:`, `~` or `` ` `` | open the drop-down r2 console |
 | `Alt ←` / `Alt →`, `Backspace` | back / forward |
 | `T` · `H` · `?` | cinematic tour · overview · help |
-| `Esc` | back out (core/constellation → city, clear focus) |
+| `Esc` | close the console or back out (core/constellation → city, clear focus) |
 
 ### The shell
 
-Every r2 command runs against the live session, and its output is rendered with r2's colours. Some commands
+Press `:` to open the console across the top half of the screen. Type a command and press `Enter` to see
+its output from the live r2 session in colour. Press `Esc` to return to the current 3D view. Some commands
 also move the world:
 
 - `s <addr|flag>` flies there: to the tower floor in the city, or to the block in the core

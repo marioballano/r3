@@ -59,6 +59,7 @@ export class CameraRig {
   private lastMouse: { x: number; y: number } | null = null;
   private lastMouseLook = -Infinity;
   private lockingPointer = false;
+  private inputPaused = false;
   private corridorActive = false;
   private corridorFacing: 1 | -1 = 1;
   private corridorYawOffset = 0;
@@ -71,7 +72,7 @@ export class CameraRig {
     private canvas: HTMLCanvasElement,
   ) {
     window.addEventListener('keydown', (e) => {
-      if (this.mode === 'orbit' || this.typing(e) || e.defaultPrevented) return;
+      if (this.inputPaused || this.mode === 'orbit' || this.typing(e) || e.defaultPrevented) return;
       const k = e.key.toLowerCase();
       if (this.mode === 'walk' && k === ' ') {
         if (this.corridorSpeed() === undefined) {
@@ -103,7 +104,7 @@ export class CameraRig {
       if (!e.relatedTarget) this.lastMouse = null;
     });
     window.addEventListener('mousemove', (e) => {
-      if (this.mode === 'orbit' || this.walkBlocked || this.flying) return;
+      if (this.inputPaused || this.mode === 'orbit' || this.walkBlocked || this.flying) return;
       let dx = e.movementX;
       let dy = e.movementY;
       if (!this.locked) {
@@ -132,11 +133,12 @@ export class CameraRig {
     document.addEventListener('pointerlockchange', () => {
       this.lockingPointer = false;
       this.lastMouse = null;
-      if (this.mode === 'orbit' && this.locked) document.exitPointerLock();
+      if ((this.inputPaused || this.mode === 'orbit') && this.locked) document.exitPointerLock();
       this.canvas.classList.toggle('walk-pointer', this.mode === 'walk' && this.locked);
     });
     document.addEventListener('pointerlockerror', () => { this.lockingPointer = false; });
     canvas.addEventListener('pointerdown', (e) => {
+      if (this.inputPaused) return;
       if (this.mode === 'walk' && !this.walkBlocked && e.button === 0) this.lock();
       if (this.mode === 'drone' && e.button === 2) {
         this.dragging = true;
@@ -148,7 +150,7 @@ export class CameraRig {
     canvas.addEventListener(
       'wheel',
       (e) => {
-        if (this.mode !== 'drone') return;
+        if (this.inputPaused || this.mode !== 'drone') return;
         this.speed = THREE.MathUtils.clamp(this.speed * (e.deltaY > 0 ? 0.85 : 1.18), 4, 600);
         e.preventDefault();
       },
@@ -163,6 +165,16 @@ export class CameraRig {
 
   get locked() {
     return document.pointerLockElement === this.canvas;
+  }
+
+  setInputPaused(paused: boolean) {
+    this.inputPaused = paused;
+    if (!paused) return;
+    this.keys.clear();
+    this.dragging = false;
+    this.lastMouse = null;
+    this.jumpQueued = false;
+    if (this.locked) document.exitPointerLock();
   }
 
   get walkDirection() {
@@ -224,7 +236,7 @@ export class CameraRig {
   }
 
   lock() {
-    if (!this.canvas.requestPointerLock || this.locked || this.lockingPointer) return;
+    if (this.inputPaused || !this.canvas.requestPointerLock || this.locked || this.lockingPointer) return;
     this.lockingPointer = true;
     try {
       const r = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;

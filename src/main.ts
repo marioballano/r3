@@ -66,8 +66,9 @@ const KEYS_HELP: [string, string][] = [
   ['M / Backspace / X', 'building map / previous room / exit to street'],
   ['I', 'toggle the Inspector (disasm · pseudo-C · xrefs · info)'],
   ['Alt ← / Alt →', 'back / forward through your navigation history'],
-  ['Esc', 'back out (core/constellation → city, clear focus)'],
-  ['H  T  ~', 'overview · cinematic tour · r2 shell'],
+  [':  ~', 'open the r2 console'],
+  ['Esc', 'close the console or back out (core/constellation → city, clear focus)'],
+  ['H  T', 'overview · cinematic tour'],
 ];
 
 class App {
@@ -187,6 +188,7 @@ class App {
     this.shell = new Shell(this.ui);
     this.shell.onSubmit = (c) => this.dispatch(c);
     this.shell.complete = (w) => this.complete(w);
+    this.shell.onToggle = (open) => this.world.rig.setInputPaused(open);
     this.inspector = new Inspector(
       this.ui,
       () => this.sock,
@@ -1047,7 +1049,7 @@ class App {
     cmd('Overview', 'H', () => this.world.overview());
     cmd('Back to the city', 'Esc', () => this.toCity());
     cmd('Toggle Inspector', 'I', () => this.inspector.toggle());
-    cmd('Open r2 shell', '~', () => this.shell.toggle(true));
+    cmd('Open r2 shell', ':', () => this.shell.toggle(true));
     cmd('Open another binary', ':open', () => this.pick());
     cmd('Entropy halo', 'p=e', () => this.world.focusEntropy());
     cmd('String nebula', 'iz', () => this.world.pulseStrings());
@@ -1273,9 +1275,6 @@ class App {
   }
 
   private onKey(e: KeyboardEvent) {
-    const t = e.target as HTMLElement;
-    const inShell = this.shell?.el.contains(t);
-    const typing = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA';
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       e.stopPropagation();
@@ -1283,23 +1282,28 @@ class App {
       return;
     }
     if (this.palette?.isOpen) return;
-    if (typing && !inShell) return;
-    if ((e.key === '`' || e.key === '~' || e.key === 'º') && !this.shell.isOpen && this.ready) {
+    if (this.shell.isOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.shell.toggle(false);
+      }
+      return;
+    }
+    const t = e.target as HTMLElement;
+    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) return;
+    if (!this.ready || (e.key === 'Escape' && e.repeat)) return;
+    const k = e.key;
+    if (k === ':' || k === '`' || k === '~' || k === 'º') {
       e.preventDefault();
-      this.shell.toggle(true);
+      if (!e.repeat) this.shell.toggle(true);
       return;
     }
-    if (inShell) {
-      if (e.key === 'Escape') this.shell.toggle(false);
-      return;
-    }
-    if (!this.ready) return;
-    if (e.altKey && e.key === 'ArrowLeft') return (e.preventDefault(), this.back());
-    if (e.altKey && e.key === 'ArrowRight') return (e.preventDefault(), this.forward());
+    if (e.altKey && k === 'ArrowLeft') return (e.preventDefault(), this.back());
+    if (e.altKey && k === 'ArrowRight') return (e.preventDefault(), this.forward());
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const w = this.world;
     const drone = w.rig.mode === 'drone';
-    const k = e.key;
     if (k === '/') return (e.preventDefault(), this.palette.open());
     if (k === '?') return this.toggleHelp();
     if (k === 'Escape' && this.helpEl) return this.toggleHelp();

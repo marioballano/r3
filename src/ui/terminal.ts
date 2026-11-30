@@ -31,8 +31,8 @@ export class Shell {
     this.el = corners(
       h(
         'div',
-        { class: 'panel term closed' },
-        h('div', { class: 'thead' }, h('span', { class: 'ptitle' }, '◢ r2 :: neural shell'), h('span', { class: 'hint' }, '~ toggle · tab complete · ↑↓ history · :help')),
+        { class: 'panel term closed', inert: '', role: 'region', 'aria-label': 'r2 console' },
+        h('div', { class: 'thead' }, h('span', { class: 'ptitle' }, '◢ r2 :: neural shell'), h('span', { class: 'hint' }, 'Esc close · Tab complete · ↑↓ history · :help')),
         xt,
       ),
     );
@@ -84,6 +84,7 @@ export class Shell {
     this.term.writeln(`${M}  █▀▀  ▄▄█${R}   ${D}every r2 command works. some of them move the world.${R}`);
     this.term.writeln(`${M}  ▀    ▄▄█${R}   ${D}try:${R} ${Y}afl${R} ${Y}s main${R} ${Y}pdf${R} ${Y}iz${R} ${Y}ii${R} ${Y}iS${R} ${Y}p=e${R} ${Y}:tour${R} ${Y}:help${R}`);
     this.term.writeln('');
+    this.prompt();
   }
 
   get cols() {
@@ -93,15 +94,14 @@ export class Shell {
   toggle(force?: boolean) {
     this.isOpen = force ?? !this.isOpen;
     this.el.classList.toggle('closed', !this.isOpen);
+    this.el.inert = !this.isOpen;
+    this.onToggle(this.isOpen);
     audio.blip(this.isOpen ? 740 : 440, 0.07, 'triangle', 0.05);
     if (this.isOpen) {
-      requestAnimationFrame(() => {
-        this.fit.fit();
-        this.term.focus();
-        if (!this.buf && !this.busy) this.prompt();
-      });
+      this.fit.fit();
+      this.term.focus();
+      if (!this.buf && !this.busy) this.redraw();
     } else this.term.blur();
-    this.onToggle(this.isOpen);
   }
 
   setSeek(addr: number) {

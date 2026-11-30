@@ -68,7 +68,7 @@ export class Hud {
           'core ',
           h('kbd', {}, 'I'),
           'inspect ',
-          h('kbd', {}, '~'),
+          h('kbd', {}, ':'),
           'shell ',
           h('kbd', {}, 'Alt ←'),
           'back ',
