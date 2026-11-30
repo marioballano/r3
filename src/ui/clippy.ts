@@ -1,11 +1,11 @@
 import type { R2Client } from '../net/client';
-import { audio } from '../audio/audio';
 import { ClippyModel } from '../scene/clippy';
 import type { Engine } from '../scene/engine';
 import { h } from './dom';
+import type { Shell } from './terminal';
 
 const FORTUNE_INTERVAL = 24_000;
-const REPLY_INTERVAL = 3_000;
+const REPLY_INTERVAL = 1_000;
 const R2AI_PROMPT = /^r2ai\s+[^\s-]/;
 const R2AI_FINAL = /^r2ai(?:-sqq|\s+-sqq)(?:\s|$)/;
 const READ_GRACE = 10_000;
@@ -24,9 +24,32 @@ type Source = 'fortune' | 'quiet' | 'json';
 type Task = { id: number; state: string; output?: string; error?: string };
 type Session = { client: R2Client; source: Promise<Source>; polling: boolean; seen: Set<number>; nextFortuneAt: number };
 type Reply = { text: string; scrollTop: number; shown: boolean };
+type PromptContext = { view: string; functionName?: string; basicBlockAddress?: string };
+type Recognition = {
+  lang: string;
+  onstart: (() => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onresult: ((event: { results: SpeechRecognitionResultList }) => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+};
+type RecognitionConstructor = new () => Recognition;
+
+function speechRecognitionConstructor() {
+  const browser = window as Window & { SpeechRecognition?: RecognitionConstructor; webkitSpeechRecognition?: RecognitionConstructor };
+  if (window.isSecureContext) return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+}
 
 function plain(text: string) {
   return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
+}
+
+function promptJSON(context: PromptContext, question: string) {
+  // Keep radare2 operators inside JSON escapes until the model reads the text.
+  return JSON.stringify({ ...context, question }).replace(/[@;~$#|`'<>!&()*]/g, (ch) =>
+    `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 function englishVoice(voices: SpeechSynthesisVoice[]) {
@@ -75,6 +98,17 @@ export class Clippy {
   private readButton = h('button', { type: 'button', 'aria-label': 'Read aloud', title: 'Read aloud' }, '▷');
   private bubble = h('div', { class: 'r2clippy-bubble' }, h('div', { class: 'r2clippy-header' }, this.label,
     h('div', { class: 'r2clippy-actions' }, this.pager, this.readButton)), this.text);
+  private prompt = h('input', { type: 'text', 'aria-label': 'Question for Clippy', placeholder: 'Ask a question…', autocomplete: 'off' });
+  private listen = h('button', { type: 'button' }, 'Listen');
+  private send = h('button', { type: 'submit' }, 'Send');
+  private cancel = h('button', { type: 'button' }, 'Cancel');
+  private promptStatus = h('div', { role: 'status' });
+  private promptForm = h('form', { class: 'r2clippy-prompt', id: 'clippy-prompt', 'aria-label': 'Ask Clippy', hidden: '' },
+    this.prompt, h('div', { class: 'r2clippy-prompt-actions' }, this.listen, this.send, this.cancel), this.promptStatus);
+  private readonly speechRecognition = speechRecognitionConstructor();
+  private voiceEnabled = true;
+  private recognition: Recognition | null = null;
+  private sending: Session | null = null;
   private speech = typeof SpeechSynthesisUtterance === 'function' ? window.speechSynthesis : undefined;
   private utterance: SpeechSynthesisUtterance | null = null;
   private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -91,8 +125,9 @@ export class Clippy {
   private addressUntil = 0;
   private lastFortune = -1;
 
-  constructor(private root: HTMLElement, private engine: Engine, private consoleOpen: () => boolean,
-    private cameraInFlight: () => boolean) {
+  constructor(private root: HTMLElement, private engine: Engine, private askButton: HTMLButtonElement,
+    private voiceControl: HTMLButtonElement, private shell: Shell, private cameraInFlight: () => boolean,
+    private promptContext: () => PromptContext) {
     this.el.append(this.bubble);
     this.previous.onclick = () => this.pageReply(-1);
     this.next.onclick = () => this.pageReply(1);
@@ -116,7 +151,44 @@ export class Clippy {
         this.pageReply(e.key === 'ArrowLeft' ? -1 : 1);
       }
     });
-    root.append(this.el);
+    this.askButton.onclick = () => this.ask();
+    this.askButton.onkeydown = (e) => { if (REPLY_KEYS.has(e.key)) e.stopPropagation(); };
+    this.voiceControl.setAttribute('aria-pressed', String(this.voiceEnabled));
+    this.voiceControl.onclick = () => this.setVoiceEnabled(!this.voiceEnabled);
+    this.listen.hidden = !this.speechRecognition;
+    this.listen.onclick = () => {
+      if (this.recognition) {
+        this.promptStatus.textContent = 'Finishing transcription…';
+        this.recognition.stop();
+      } else {
+        this.startListening();
+      }
+    };
+    this.cancel.onclick = () => this.closePrompt();
+    this.prompt.oninput = () => {
+      if (this.recognition) {
+        this.stopListening();
+        this.promptStatus.textContent = 'Listening stopped.';
+      }
+      this.updatePrompt();
+    };
+    this.prompt.onchange = () => this.updatePrompt();
+    this.promptForm.onsubmit = (e) => {
+      e.preventDefault();
+      void this.sendPrompt();
+    };
+    this.promptForm.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      this.closePrompt();
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden || !this.recognition) return;
+      this.stopListening();
+      this.promptStatus.textContent = 'Listening stopped.';
+    });
+    root.append(this.el, this.promptForm);
     const canvas = engine.renderer.domElement;
     let downX = 0;
     let downY = 0;
@@ -132,13 +204,20 @@ export class Clippy {
       window.clearTimeout(this.timer);
       this.model?.hide();
       this.hideBubble();
+      this.closePrompt();
       this.stopSpeech();
     });
     engine.renderer.xr.addEventListener('sessionend', () => this.schedule(0));
   }
 
   connect(client: R2Client | null, wasm = false) {
-    this.session = client ? { client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), nextFortuneAt: 0 } : null;
+    this.askButton.hidden = true;
+    this.sending = null;
+    this.closePrompt();
+    const session = this.session = client ? { client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), nextFortuneAt: 0 } : null;
+    void session?.source.then((source) => {
+      if (this.session === session) this.askButton.hidden = source === 'fortune';
+    });
     if (client) {
       this.stopSpeech();
       this.replies = [];
@@ -155,7 +234,10 @@ export class Clippy {
   }
 
   handlesKey(e: KeyboardEvent) {
-    return REPLY_KEYS.has(e.key) && e.target instanceof Node && this.el.contains(e.target);
+    const target = e.target;
+    if (!(target instanceof Node)) return false;
+    if (this.promptForm.contains(target) && (e.key === 'Escape' || e.key === '!')) return true;
+    return REPLY_KEYS.has(e.key) && (this.el.contains(target) || this.promptForm.contains(target) || target === this.askButton);
   }
 
   get hasHistory() { return this.replies.length > 0; }
@@ -174,18 +256,147 @@ export class Clippy {
       this.model.react('surprised', 1.4);
     } else {
       this.hideBubble();
+      this.closePrompt();
       this.stopSpeech();
     }
     this.schedule(0);
   }
 
-  async prepareCommand(client: R2Client, command: string) {
-    const session = this.session;
-    if (R2AI_PROMPT.test(command) && session?.client === client && await session.source !== 'fortune') {
-      // With auto.yolo enabled, r2ai treats bare prompts as tool-using tasks.
-      return `${command} @e:r2ai.auto.yolo=false`;
+  togglePrompt() {
+    if (this.promptForm.hidden) this.ask();
+    else this.closePrompt();
+  }
+
+  private setVoiceEnabled(enabled: boolean) {
+    this.voiceEnabled = enabled;
+    this.voiceControl.setAttribute('aria-pressed', String(enabled));
+    this.readButton.disabled = !enabled;
+    if (!enabled) {
+      this.stopSpeech();
+      if (this.recognition) {
+        const focused = document.activeElement === this.listen;
+        this.stopListening();
+        this.promptStatus.textContent = 'Listening stopped.';
+        if (focused) this.prompt.focus();
+        return;
+      }
     }
-    return command;
+    this.updatePrompt();
+  }
+
+  private ask() {
+    if (this.askButton.hidden || this.sending || this.engine.presenting) return;
+    if (!this.summoned) this.toggle();
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.promptForm.hidden = false;
+    this.askButton.setAttribute('aria-expanded', 'true');
+    this.hideBubble();
+    this.stopSpeech();
+    if (this.voiceEnabled) this.startListening();
+    else this.updatePrompt();
+    (this.recognition ? this.listen : this.prompt).focus();
+  }
+
+  private startListening() {
+    if (!this.voiceEnabled || this.recognition || this.sending) return;
+    const SpeechRecognition = this.speechRecognition;
+    if (!SpeechRecognition) {
+      this.promptStatus.textContent = window.isSecureContext
+        ? 'Type or use your device’s dictation.'
+        : 'Browser speech recognition needs HTTPS or localhost. You can still type.';
+      this.updatePrompt();
+      return;
+    }
+
+    const recognition = this.recognition = new SpeechRecognition();
+    let heard = false;
+    recognition.lang = navigator.language;
+    recognition.onstart = () => {
+      if (this.recognition === recognition) this.promptStatus.textContent = 'Listening…';
+    };
+    recognition.onresult = ({ results }) => {
+      if (this.recognition !== recognition) return;
+      const transcript = Array.from(results).filter((result) => result.isFinal).map((result) => result[0].transcript).join(' ').trim();
+      if (!transcript) return;
+      this.prompt.value = transcript;
+      heard = true;
+    };
+    const finish = (message: string) => {
+      if (this.recognition !== recognition) return;
+      this.recognition = null;
+      this.promptStatus.textContent = message;
+      this.updatePrompt();
+      if (document.activeElement === this.listen) this.prompt.focus();
+    };
+    recognition.onend = () => finish(heard ? 'Review your prompt, then send it.' : 'No speech detected.');
+    recognition.onerror = ({ error }) => {
+      if (error === 'not-allowed') finish('Microphone access was denied. Check microphone permissions.');
+      else if (error === 'service-not-allowed') finish('Speech recognition is unavailable or was denied.');
+      else if (error === 'audio-capture') finish('No microphone available.');
+      else if (error === 'no-speech') finish('No speech detected.');
+      else finish('Speech recognition failed. Try again or type your prompt.');
+    };
+    this.promptStatus.textContent = 'Starting microphone…';
+    this.updatePrompt();
+    try {
+      recognition.start();
+    } catch {
+      finish('Could not start the microphone. Try again or type your prompt.');
+    }
+  }
+
+  private stopListening() {
+    const recognition = this.recognition;
+    this.recognition = null;
+    recognition?.abort();
+    this.updatePrompt();
+  }
+
+  private updatePrompt() {
+    const sending = this.sending !== null;
+    this.listen.textContent = this.recognition ? 'Stop listening' : 'Listen';
+    this.askButton.disabled = sending;
+    this.listen.disabled = sending || !this.voiceEnabled;
+    this.prompt.readOnly = sending;
+    this.send.disabled = sending || this.recognition !== null || !this.prompt.value.trim();
+  }
+
+  private closePrompt() {
+    const focused = this.promptForm.contains(document.activeElement);
+    this.promptForm.hidden = true;
+    this.askButton.setAttribute('aria-expanded', 'false');
+    this.prompt.value = '';
+    this.promptStatus.textContent = '';
+    this.stopListening();
+    if (focused) this.askButton.focus({ preventScroll: true });
+  }
+
+  private async sendPrompt() {
+    const session = this.session;
+    const prompt = this.prompt.value.trim();
+    if (!session || !prompt || this.promptForm.hidden || this.sending || this.recognition) return;
+    this.sending = session;
+    this.promptStatus.textContent = 'Sending to r2ai…';
+    this.updatePrompt();
+    try {
+      const command = `r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON(this.promptContext(), prompt)}`;
+      const result = await session.client.cmd(command, this.shell.cols);
+      if (this.session !== session) return;
+      if (result.err || !plain(result.text)) throw new Error('No response from r2ai');
+      await this.commandReply(session.client, command, result.text);
+      if (this.session !== session) return;
+      session.nextFortuneAt = Math.max(session.nextFortuneAt, performance.now() + FORTUNE_INTERVAL);
+      this.sending = null;
+      this.closePrompt();
+      this.schedule(0);
+    } catch {
+      if (this.session === session) this.promptStatus.textContent = 'Could not send the prompt to r2ai. Try again.';
+    } finally {
+      if (this.sending === session) {
+        this.sending = null;
+        this.updatePrompt();
+      }
+    }
   }
 
   /** Mirror synchronous answers and final replies collected manually in the shell. */
@@ -219,10 +430,9 @@ export class Clippy {
 
   private async pollReplies(session: Session, source: 'quiet' | 'json') {
     // Consume final replies once. JSON fallback retains tasks and deduplicates by ID.
-    // r2ai status commands can service queued tools, so switch off auto approval for this call.
     const query = source === 'quiet'
-      ? 'r2ai-sqq @e:r2ai.auto.yolo=false,r2ai.async.purge=true,scr.color=0'
-      : 'r2ai-sj @e:r2ai.auto.yolo=false,r2ai.async.purge=false,scr.color=0';
+      ? 'r2ai-sqq @e:r2ai.async.purge=true,scr.color=0'
+      : 'r2ai-sj @e:r2ai.async.purge=false,scr.color=0';
     try {
       const result = await session.client.cmd(query);
       if (this.session !== session || result.err) return;
@@ -235,7 +445,7 @@ export class Clippy {
   }
 
   private idleForFortune(session: Session) {
-    return this.session === session && this.summoned && !this.consoleOpen() && !this.engine.presenting
+    return this.session === session && this.summoned && !this.shell.isOpen && this.promptForm.hidden && !this.engine.presenting
       && this.nextUnshown >= this.replies.length && !this.utterance && performance.now() >= this.expires;
   }
 
@@ -361,15 +571,15 @@ export class Clippy {
 
   private speak(text: string) {
     this.stopSpeech();
-    if (!text || !this.summoned || this.engine.presenting) return;
+    if (!text || !this.summoned || !this.promptForm.hidden || this.engine.presenting) return;
     this.addressUntil = performance.now() + 2200;
     const speech = this.speech;
-    if (!speech || audio.muted || audio.volume === 0) return;
+    if (!speech || !this.voiceEnabled) return;
     const chunks = text.replace(/\s+/g, ' ').trim().match(/.{1,220}(?:\s|$)|.{1,220}/gu) ?? [];
     if (!chunks.length) return;
     const voice = englishVoice(speech.getVoices());
     const play = (index: number) => {
-      if (!chunks[index] || audio.muted || audio.volume === 0) {
+      if (!chunks[index]) {
         this.addressUntil = 0;
         this.speechLabel(false);
         return;
@@ -377,7 +587,7 @@ export class Clippy {
       const utterance = new SpeechSynthesisUtterance(chunks[index]);
       if (voice) utterance.voice = voice;
       utterance.lang = voice?.lang ?? 'en-US';
-      utterance.volume = audio.volume;
+      utterance.volume = 0.8;
       utterance.pitch = 1;
       utterance.rate = 0.97;
       this.utterance = utterance;
@@ -404,14 +614,11 @@ export class Clippy {
 
   private frame(dt: number, t: number) {
     if (!this.model) return;
-    const muted = audio.muted || audio.volume === 0;
-    if (muted && this.utterance) this.stopSpeech();
-    if (this.readButton.disabled !== muted) this.readButton.disabled = muted;
     const reducedMotion = this.reducedMotion.matches;
     const reading = !this.el.hidden && (this.hoverBubble || this.el.contains(document.activeElement));
     const now = performance.now();
     const addressing = this.utterance !== null || now < this.addressUntil;
-    const canShowBubble = !this.consoleOpen();
+    const canShowBubble = !this.shell.isOpen && this.promptForm.hidden;
     const patrol = canShowBubble && this.el.hidden && !addressing && this.engine.idleSeconds > 1.2 && !this.cameraInFlight();
     const drawn = this.model.render(dt, t, { summoned: this.summoned, still: reducedMotion, reading, addressing, patrol });
     const { head, feet } = this.model;

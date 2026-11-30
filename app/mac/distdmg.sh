@@ -40,7 +40,7 @@ errors=$work_dir/notary.err
 
 mkdir "$stage"
 ditto "$app" "$staged_app"
-codesign --force --options runtime --timestamp --sign "$identity" "$staged_app"
+codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/r3.entitlements" --sign "$identity" "$staged_app"
 codesign --verify --deep --strict "$staged_app"
 
 ln -s /Applications "$stage/Applications"

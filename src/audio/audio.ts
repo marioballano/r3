@@ -62,7 +62,7 @@ export class Audio {
     comp.release.value = 0.25;
     this.master = ctx.createGain();
     this.master.gain.value = 0;
-    this.master.gain.linearRampToValueAtTime(this.volume, ctx.currentTime + 3);
+    if (!this.muted) this.master.gain.setTargetAtTime(this.volume, ctx.currentTime, 1);
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 256;
     this.master.connect(comp).connect(this.analyser).connect(ctx.destination);
@@ -158,7 +158,8 @@ export class Audio {
 
     this.seed('r3::idle');
     this.nextStep = ctx.currentTime + 0.1;
-    this.timer = window.setInterval(() => this.schedule(), 25);
+    document.addEventListener('visibilitychange', this.syncScheduler);
+    this.syncScheduler();
   }
 
   private makeImpulse(seconds: number, decay: number): AudioBuffer {
@@ -226,11 +227,27 @@ export class Audio {
     return this.root + this.scale[i] + 12 * (o + octave);
   }
 
+  private syncScheduler = () => {
+    if (this.timer !== null) window.clearInterval(this.timer);
+    this.schedule();
+    this.timer = window.setInterval(() => this.schedule(), document.hidden ? 250 : 25);
+  };
+
   private schedule() {
-    const ctx = this.ctx!;
+    const now = this.ctx!.currentTime;
     const stepDur = 60 / this.bpm / 4; // 16ths
-    while (this.nextStep < ctx.currentTime + 0.15) {
-      this.playStep(this.step, this.nextStep, stepDur);
+    const earliest = now + 0.01;
+    // A background tab's timers can be batched into one wakeup per second.
+    const horizon = now + (document.hidden ? 2 : 0.15);
+
+    // Past starts can all fire at once. Skip complete swing pairs to keep the beat after a stall.
+    const pairDur = 2 * stepDur;
+    const missedPairs = Math.max(0, Math.floor((earliest - this.nextStep) / pairDur));
+    this.step += 2 * missedPairs;
+    this.nextStep += missedPairs * pairDur;
+
+    while (this.nextStep < horizon) {
+      if (this.nextStep >= earliest) this.playStep(this.step, this.nextStep, stepDur);
       this.step++;
       this.nextStep += stepDur * (this.step % 2 === 1 ? 1.04 : 0.96); // slight swing
     }
@@ -598,7 +615,9 @@ export class Audio {
   }
 
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    document.removeEventListener('visibilitychange', this.syncScheduler);
+    if (this.timer !== null) window.clearInterval(this.timer);
+    this.timer = null;
     this.ctx?.close();
     this.ctx = null;
   }

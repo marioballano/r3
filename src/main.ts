@@ -69,6 +69,7 @@ const KEYS_HELP: [string, string][] = [
   ['Alt ← / Alt →', 'back / forward through your navigation history'],
   [':  ~', 'open the r2 console'],
   ['?', 'summon or dismiss r2clippy'],
+  ['!', 'open or close the Ask Clippy prompt'],
   ['Esc', 'close the console or back out (core/constellation → city, clear focus)'],
   ['H  T', 'overview · cinematic tour'],
 ];
@@ -188,9 +189,19 @@ class App {
   private mountHud() {
     if (this.hud) return;
     this.hud = new Hud(this.ui);
-    this.clippy = new Clippy(this.ui, this.world.engine, () => this.shell.isOpen,
-      () => this.world.transitioning || this.world.rig.flying);
     this.shell = new Shell(this.ui);
+    this.clippy = new Clippy(this.ui, this.world.engine, this.hud.askClippy, this.hud.voiceControl, this.shell,
+      () => this.world.transitioning || this.world.rig.flying,
+      () => {
+        const { view, roomMap } = this.world;
+        const room = view === 'interior' || roomMap ? this.world.room : null;
+        const fi = room?.plan.fi ?? this.sel;
+        return {
+          view: roomMap ? 'room map' : view,
+          functionName: this.model?.fns[fi ?? -1]?.name,
+          basicBlockAddress: room ? hex(room.block.addr) : undefined,
+        };
+      });
     this.shell.onSubmit = (c) => this.dispatch(c);
     this.shell.complete = (w) => this.complete(w);
     this.shell.onToggle = (open) => this.world.rig.setInputPaused(open);
@@ -1131,7 +1142,7 @@ class App {
       return;
     }
     const client = this.sock;
-    const r = await client.cmd(await this.clippy.prepareCommand(client, cmd), this.shell.cols);
+    const r = await client.cmd(cmd, this.shell.cols);
     if (r.text) this.shell.write(r.text.endsWith('\n') ? r.text : r.text + '\n');
     if (r.err) audio.error();
     else void this.clippy.commandReply(client, cmd, r.text);
@@ -1179,8 +1190,8 @@ class App {
         this.pick();
         break;
       case 'music':
-        if (args[0] === 'off') audio.setMuted(true);
-        else if (args[0] === 'on') audio.setMuted(false);
+        if (args[0] === 'off') this.hud.setAudioMuted(true);
+        else if (args[0] === 'on') this.hud.setAudioMuted(false);
         else if (args[0] === 'vol') audio.setVolume(Number(args[1] ?? 80) / 100);
         sh.write(`music ${audio.muted ? 'off' : 'on'} · vol ${Math.round(audio.volume * 100)}\n`);
         break;
@@ -1307,9 +1318,10 @@ class App {
       return;
     }
     const t = e.target as HTMLElement;
-    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) return;
     if (!this.ready || (e.key === 'Escape' && e.repeat)) return;
     const k = e.key;
+    const editingText = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable;
+    if (editingText && (k !== '!' || !this.clippy.handlesKey(e))) return;
     if (k === ':' || k === '`' || k === '~' || k === 'º') {
       e.preventDefault();
       if (!e.repeat) this.shell.toggle(true);
@@ -1321,6 +1333,12 @@ class App {
     const w = this.world;
     const drone = w.rig.mode === 'drone';
     if (k === '/') return (e.preventDefault(), this.palette.open());
+    if (k === '!') {
+      if (e.isComposing) return;
+      e.preventDefault();
+      if (!e.repeat) this.clippy.togglePrompt();
+      return;
+    }
     if (k === '?' || k === 'F1') {
       e.preventDefault();
       if (e.repeat) return;

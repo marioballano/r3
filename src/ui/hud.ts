@@ -4,6 +4,11 @@ import { h, scramble } from './dom';
 
 export class Hud {
   el = h('div', { class: 'hud' });
+  readonly askClippy = h('button', {
+    class: 'clippy-ask', type: 'button', title: 'Ask Clippy (!)', 'aria-keyshortcuts': '!',
+    'aria-controls': 'clippy-prompt', 'aria-expanded': 'false', hidden: '',
+  }, 'Ask Clippy');
+  readonly voiceControl = h('button', { class: 'sound-control', type: 'button', title: 'Clippy speech and dictation' }, 'Voice');
   private file = h('div', { class: 'file' });
   private meta = h('div', { class: 'meta' });
   private seekEl = h('div', { class: 'seek' }, '0x00000000');
@@ -15,7 +20,7 @@ export class Hud {
   private cap = h('div', { class: 'caption' }, h('div', { class: 'c1' }), h('div', { class: 'c2' }));
   private log = h('div', { class: 'log' });
   private prog = h('div', { class: 'prog hidden' }, h('div', { class: 'pct' }, '0%'), h('div', { class: 'txt' }, ''), h('div', { class: 'bar' }, h('div', { class: 'fill' })));
-  private mute = h('span', { class: 'mute' });
+  private audioControl = h('button', { class: 'sound-control', type: 'button', title: 'Music and sound effects' });
   private modeEl = h('div', { class: 'mode' }, 'ORBIT');
   private cross = h('div', { class: 'crosshair hidden' });
   private walkStatus = h('div', { class: 'walk-status hidden' }, h('strong'), h('span'));
@@ -26,13 +31,11 @@ export class Hud {
   private capTimer = 0;
 
   constructor(root: HTMLElement) {
-    const bars = h('span', { class: 'bars' });
+    const bars = h('span', { class: 'bars', 'aria-hidden': 'true' });
     for (let i = 0; i < 5; i++) bars.append(h('i', { style: 'height: 4px' }));
-    this.mute.append(bars, h('span', {}, 'AUDIO'));
-    this.mute.onclick = () => {
-      audio.setMuted(!audio.muted);
-      this.mute.classList.toggle('off', audio.muted);
-    };
+    this.audioControl.append(bars, 'Audio');
+    this.audioControl.setAttribute('aria-pressed', String(!audio.muted));
+    this.audioControl.onclick = () => this.setAudioMuted(!audio.muted);
     const animBars = () => {
       const l = audio.level();
       bars.querySelectorAll('i').forEach((b, i) => ((b as HTMLElement).style.height = `${2 + Math.min(10, (l * 22 + Math.random() * 3) * (0.5 + ((i * 7) % 5) / 5))}px`));
@@ -75,12 +78,18 @@ export class Hud {
           h('kbd', {}, '?'),
           'clippy ',
         ),
-        this.mute,
+        this.askClippy,
+        h('div', { class: 'sound-controls', role: 'group', 'aria-label': 'Sound' }, this.audioControl, this.voiceControl),
       ),
       this.tip_,
     );
     root.append(this.el);
     window.addEventListener('resize', () => this.drawEntropy());
+  }
+
+  setAudioMuted(muted: boolean) {
+    audio.setMuted(muted);
+    this.audioControl.setAttribute('aria-pressed', String(!muted));
   }
 
   setInfo(m: InfoMsg) {

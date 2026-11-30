@@ -144,13 +144,15 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); 
 .hud .stats { position: absolute; right: 22px; top: 140px; font-family: var(--mono); font-size: 11px; text-align: right; line-height: 1.9; color: #8f7fc4; }
 .hud .stats b { color: var(--cyan); font-weight: 400; display: inline-block; min-width: 60px; text-shadow: 0 0 6px var(--cyan); }
 .hud .bottom { position: absolute; left: 22px; right: 22px; bottom: 16px; display: flex; align-items: flex-end; gap: 20px; }
-.hud .ent { flex: 1; height: 34px; position: relative; }
+.hud .ent { flex: 1; min-width: 0; height: 34px; position: relative; }
 .hud .ent canvas { width: 100%; height: 100%; display: block; }
 .hud .ent .lbl { position: absolute; top: -14px; left: 0; font-family: var(--disp); font-size: 9px; letter-spacing: 0.4em; color: var(--vio); }
-.hud .keys { font-family: var(--mono); font-size: 11px; color: #6b5d8c; white-space: nowrap; }
+.hud .keys { font-family: var(--mono); font-size: 11px; color: #6b5d8c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud .keys kbd { color: var(--cyan); border: 1px solid rgba(0, 240, 255, 0.4); padding: 0 5px; margin: 0 2px; font-family: var(--mono); }
-.hud .mute { pointer-events: auto; cursor: pointer; font-family: var(--mono); font-size: 11px; color: var(--grn); border: 1px solid var(--grn); padding: 3px 8px; letter-spacing: 0.15em; text-shadow: 0 0 6px var(--grn); background: rgba(57, 255, 136, 0.05); }
-.hud .mute.off { color: var(--red); border-color: var(--red); text-shadow: 0 0 6px var(--red); }
+.hud .sound-controls { display: flex; flex: none; gap: 6px; }
+.hud .sound-control { pointer-events: auto; cursor: pointer; font: 11px/1.4 var(--mono); color: var(--grn); border: 1px solid currentColor; padding: 3px 8px; letter-spacing: 0.15em; text-transform: uppercase; text-shadow: 0 0 6px currentColor; background: rgba(57, 255, 136, 0.05); }
+.hud .sound-control[aria-pressed="false"] { color: var(--red); background: rgba(255, 58, 85, 0.05); }
+.hud .sound-control:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
 .hud .bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 12px; margin-right: 6px; vertical-align: -1px; }
 .hud .bars i { width: 2px; background: currentColor; display: block; }
 .hud .caption { position: absolute; top: 15vh; left: 0; right: 0; text-align: center; transition: opacity 0.6s; }
@@ -191,6 +193,24 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); 
 .term .xterm-screen canvas { filter: drop-shadow(0 0 2px rgba(0, 240, 255, 0.35)); }
 
 /* ---------- r2clippy ---------- */
+.hud .clippy-ask, .r2clippy-prompt button {
+  pointer-events: auto; padding: 5px 9px; border: 1px solid #41727d; border-radius: 4px;
+  color: #9df4f6; background: #182338; cursor: pointer; font: 11px/1.4 var(--mono); white-space: nowrap;
+}
+.hud .clippy-ask:enabled:hover, .r2clippy-prompt button:enabled:hover { background: #254154; }
+.hud .clippy-ask:disabled, .r2clippy-prompt button:disabled { opacity: 0.5; cursor: default; }
+.hud .clippy-ask:focus-visible, .r2clippy-prompt :focus-visible { outline: 1px solid #9df4f6; outline-offset: 2px; }
+.r2clippy-prompt {
+  position: absolute; bottom: 64px; right: 22px; z-index: 9; width: min(360px, calc(100% - 44px));
+  padding: 12px; color: #edf6ff; font: 12px/1.5 var(--mono); background: #101426;
+  border: 1px solid #6ac3cb; border-radius: 10px; box-shadow: 0 4px 22px #05020c99;
+}
+.r2clippy-prompt input {
+  width: 100%; min-width: 0; padding: 7px; border: 1px solid #41727d; border-radius: 4px;
+  background: #0b1020; color: inherit; font: inherit;
+}
+.r2clippy-prompt-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.r2clippy-prompt [role=status] { color: #a8b8d4; margin-top: 7px; }
 #ui > .r2clippy-model { position: absolute; top: 0; left: 0; z-index: 7; pointer-events: none; }
 #ui > .r2clippy {
   position: absolute; top: 0; left: 0; width: min(320px, calc(100vw - 24px)); z-index: 8; pointer-events: none;

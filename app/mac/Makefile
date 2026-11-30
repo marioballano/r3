@@ -16,7 +16,8 @@ export CLANG_MODULE_CACHE_PATH := $(abspath $(BUILD)/module-cache)
 .PHONY: all app webui wasm update-wasm distdmg notary-setup notary-profiles \
 	run check check-ui check-remote check-pipe clean
 all: $(DMG)
-app: $(BIN) webui $(RESOURCES)/r3.icns
+app: $(BIN) webui $(RESOURCES)/r3.icns r3.entitlements
+	codesign --force --entitlements r3.entitlements --sign "$(SIGN_IDENTITY)" $(APP)
 $(BIN): Main.swift App.swift Assets.swift PipeBackend.swift Info.plist
 	mkdir -p $(APP)/Contents/MacOS
 	$(SWIFTC) $(SWIFTFLAGS) -framework Cocoa -framework WebKit -framework CryptoKit Assets.swift PipeBackend.swift App.swift Main.swift -o $@
@@ -43,7 +44,6 @@ $(RESOURCES)/r3.icns: $(BUILD)/icon-generator
 	mkdir -p $(RESOURCES)
 	iconutil -c icns $(BUILD)/r3.iconset -o $@
 $(DMG): app
-	codesign --force --deep --sign "$(SIGN_IDENTITY)" $(APP)
 	mkdir -p $(BUILD)/dmg/r3.app
 	rsync -a --delete $(APP)/ $(BUILD)/dmg/r3.app/
 	codesign --verify --deep --strict $(BUILD)/dmg/r3.app
@@ -58,8 +58,9 @@ notary-profiles:
 		'Open an item and copy the part of Account after com.apple.gke.notary.tool.saved-creds.' \
 		"Then run make distdmg NOTARY_PROFILE='profile name'."
 	open -b com.apple.keychainaccess
+# Launch Services attributes privacy requests to the r3 app bundle.
 run: app
-	$(BIN) $(FILE)
+	/usr/bin/open -n -W -a "$(abspath $(APP))" -- $${FILE:+"$$FILE"}
 check: ../../node_modules/.package-lock.json wasm
 	cd ../.. && $(NPM) run typecheck
 	cd ../.. && $(NODE) --import tsx scripts/backendcheck.ts
