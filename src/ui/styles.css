@@ -205,11 +205,14 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); 
   padding: 12px; color: #edf6ff; font: 12px/1.5 var(--mono); background: #101426;
   border: 1px solid #6ac3cb; border-radius: 10px; box-shadow: 0 4px 22px #05020c99;
 }
-.r2clippy-prompt input {
+.r2clippy-prompt input[type="text"] {
   width: 100%; min-width: 0; padding: 7px; border: 1px solid #41727d; border-radius: 4px;
   background: #0b1020; color: inherit; font: inherit;
 }
 .r2clippy-prompt-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.r2clippy-auto-send { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; }
+.r2clippy-auto-send[hidden] { display: none; }
+.r2clippy-auto-send input { margin: 0; accent-color: #6ac3cb; }
 .r2clippy-prompt [role=status] { color: #a8b8d4; margin-top: 7px; }
 #ui > .r2clippy-model { position: absolute; top: 0; left: 0; z-index: 7; pointer-events: none; }
 #ui > .r2clippy {

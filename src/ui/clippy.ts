@@ -100,11 +100,13 @@ export class Clippy {
     h('div', { class: 'r2clippy-actions' }, this.pager, this.readButton)), this.text);
   private prompt = h('input', { type: 'text', 'aria-label': 'Question for Clippy', placeholder: 'Ask a question…', autocomplete: 'off' });
   private listen = h('button', { type: 'button' }, 'Listen');
+  private autoSend = h('input', { type: 'checkbox', checked: '' });
+  private autoSendLabel = h('label', { class: 'r2clippy-auto-send' }, this.autoSend, 'Send after dictation');
   private send = h('button', { type: 'submit' }, 'Send');
   private cancel = h('button', { type: 'button' }, 'Cancel');
   private promptStatus = h('div', { role: 'status' });
   private promptForm = h('form', { class: 'r2clippy-prompt', id: 'clippy-prompt', 'aria-label': 'Ask Clippy', hidden: '' },
-    this.prompt, h('div', { class: 'r2clippy-prompt-actions' }, this.listen, this.send, this.cancel), this.promptStatus);
+    this.prompt, h('div', { class: 'r2clippy-prompt-actions' }, this.listen, this.send, this.cancel), this.autoSendLabel, this.promptStatus);
   private readonly speechRecognition = speechRecognitionConstructor();
   private voiceEnabled = true;
   private recognition: Recognition | null = null;
@@ -156,6 +158,7 @@ export class Clippy {
     this.voiceControl.setAttribute('aria-pressed', String(this.voiceEnabled));
     this.voiceControl.onclick = () => this.setVoiceEnabled(!this.voiceEnabled);
     this.listen.hidden = !this.speechRecognition;
+    this.autoSendLabel.hidden = !this.speechRecognition;
     this.listen.onclick = () => {
       if (this.recognition) {
         this.promptStatus.textContent = 'Finishing transcription…';
@@ -328,7 +331,12 @@ export class Clippy {
       this.updatePrompt();
       if (document.activeElement === this.listen) this.prompt.focus();
     };
-    recognition.onend = () => finish(heard ? 'Review your prompt, then send it.' : 'No speech detected.');
+    recognition.onend = () => {
+      if (this.recognition !== recognition) return;
+      const send = heard && this.autoSend.checked;
+      finish(heard ? 'Review your prompt, then send it.' : 'No speech detected.');
+      if (send) void this.sendPrompt();
+    };
     recognition.onerror = ({ error }) => {
       if (error === 'not-allowed') finish('Microphone access was denied. Check microphone permissions.');
       else if (error === 'service-not-allowed') finish('Speech recognition is unavailable or was denied.');
@@ -357,6 +365,7 @@ export class Clippy {
     this.listen.textContent = this.recognition ? 'Stop listening' : 'Listen';
     this.askButton.disabled = sending;
     this.listen.disabled = sending || !this.voiceEnabled;
+    this.autoSend.disabled = sending || !this.voiceEnabled;
     this.prompt.readOnly = sending;
     this.send.disabled = sending || this.recognition !== null || !this.prompt.value.trim();
   }
