@@ -2,7 +2,7 @@ import { audio } from '../audio/audio';
 import { esc, h } from './dom';
 
 export interface PaletteItem {
-  kind: 'fn' | 'imp' | 'str' | 'sec' | 'sym' | 'cmd' | 'addr';
+  kind: 'fn' | 'imp' | 'str' | 'sec' | 'sym' | 'flag' | 'cmd' | 'addr';
   label: string;
   detail?: string;
   /** extra text matched but not shown prominently */
@@ -10,7 +10,7 @@ export interface PaletteItem {
   run: () => void;
 }
 
-const BADGE: Record<PaletteItem['kind'], string> = { fn: 'FN', imp: 'IMP', str: 'STR', sec: 'SEC', sym: 'SYM', cmd: 'CMD', addr: 'ADDR' };
+const BADGE: Record<PaletteItem['kind'], string> = { fn: 'FN', imp: 'IMP', str: 'STR', sec: 'SEC', sym: 'SYM', flag: 'FLAG', cmd: 'CMD', addr: 'ADDR' };
 
 const KIND_BONUS: Partial<Record<PaletteItem['kind'], number>> = { fn: 45, imp: 40, sym: 15, sec: 10, cmd: 5 };
 
@@ -53,7 +53,7 @@ export class Palette {
   source: (q: string) => PaletteItem[] = () => [];
 
   constructor(root: HTMLElement) {
-    this.input = h('input', { class: 'pal-in', spellcheck: 'false', placeholder: 'search functions, strings, imports, sections, symbols, 0xaddress, commands…' });
+    this.input = h('input', { class: 'pal-in', spellcheck: 'false', placeholder: 'search functions, strings, imports, sections, symbols, flags, addresses, commands…' });
     this.list = h('div', { class: 'pal-list' });
     const hint = h('div', { class: 'pal-hint' }, '↑↓ select · ⏎ go · esc close · prefix: f: s: i: > for commands');
     this.el = h('div', { class: 'pal-wrap hidden' }, h('div', { class: 'panel pal' }, this.input, this.list, hint));

@@ -39,6 +39,12 @@ export class Session {
     if (!r2) throw new Error('no binary loaded');
     switch (msg.t) {
       case 'cmd': return this.send({ ...await r2.cmd(msg.cmd, msg.cols), id: msg.id });
+      case 'city-list': return this.send({ t: 'city-list', id: msg.id, cities: await r2.listCities() });
+      case 'cities': return this.send({ t: 'cities', id: msg.id, cities: await r2.refreshCities(
+        Number.isSafeInteger(msg.selection?.fd) && typeof msg.selection.path === 'string'
+          ? { fd: msg.selection.fd, path: msg.selection.path } : msg.selection === -1 ? -1 : 1, {
+        path: typeof msg.current?.path === 'string' ? msg.current.path : '', fd: msg.current?.fd,
+        }) });
       case 'query': return this.send({ t: 'query', id: msg.id, data: await r2.query(msg.cmd) });
       case 'fn': return this.send({ t: 'fn', id: msg.id, graph: await r2.fn(msg.addr) });
       case 'block-summary': return this.send({ t: 'block-summary', id: msg.id, text: await r2.blockSummary(msg.addr) });
@@ -57,7 +63,7 @@ export class Session {
     await r2.waitReady();
     const hash = await hashFile(bin.path, bin.size);
     if (this.closed || generation !== this.generation) { r2.kill(); return; }
-    const engine = this.engine = new CommandSession({ cmd: (c, timeout) => r2.cmd(c, timeout), close: () => r2.kill() }, { ...bin, hash }, true);
+    const engine = this.engine = new CommandSession({ cmd: (c, timeout) => r2.cmd(c, timeout), close: () => r2.kill() }, { ...bin, hash });
     engine.on = {
       status: (msg, progress) => this.send({ t: 'status', msg, progress }),
       info: m => this.send(m), functions: m => this.send(m),

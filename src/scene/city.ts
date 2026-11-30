@@ -84,7 +84,7 @@ export class City {
     return r;
   }
 
-  constructor(functions: Fn[], entry: number | null) {
+  constructor(functions: Fn[], entry: number | null, showLabels = true) {
     functions.forEach((fn, i) => {
       if (!fn.imp) this.towers.push({ fn, fnIndex: i, pos: new THREE.Vector3(), height: 1, width: 1, color: new THREE.Color() });
     });
@@ -293,20 +293,22 @@ export class City {
     this.group.add(this.mesh);
 
     // labels above the most significant towers
-    const ranked = [...this.towers].sort((a, b) => b.fn.size * (1 + b.fn.indeg) - a.fn.size * (1 + a.fn.indeg));
-    const top = ranked.slice(0, 140);
     const entryT = entry !== null ? this.towerAt(entry) : null;
-    if (entryT && !top.includes(entryT)) top.push(entryT);
-    this.labels = new LabelField(
-      top.map((t) => ({
-        text: t.fn.name.replace(/^sym\./, ''),
-        color: t.color,
-        position: new THREE.Vector3(t.pos.x, t.height + 2.4, t.pos.z),
-        size: 1.6 + Math.min(2.4, t.height / 30),
-      })),
-      { fadeFar: 360, fadeNear: 6, px: 34, shrink: 140 },
-    );
-    this.group.add(this.labels.mesh);
+    if (showLabels) {
+      const ranked = [...this.towers].sort((a, b) => b.fn.size * (1 + b.fn.indeg) - a.fn.size * (1 + a.fn.indeg));
+      const top = ranked.slice(0, 140);
+      if (entryT && !top.includes(entryT)) top.push(entryT);
+      this.labels = new LabelField(
+        top.map((t) => ({
+          text: t.fn.name.replace(/^sym\./, ''),
+          color: t.color,
+          position: new THREE.Vector3(t.pos.x, t.height + 2.4, t.pos.z),
+          size: 1.6 + Math.min(2.4, t.height / 30),
+        })),
+        { fadeFar: 360, fadeNear: 6, px: 34, shrink: 140 },
+      );
+      this.group.add(this.labels.mesh);
+    }
 
     if (entryT) this.addPillar(entryT);
   }
@@ -445,8 +447,9 @@ export class City {
     this.sweepT = 0;
   }
 
-  rise() {
-    this.growT = 0.0001;
+  rise(animate = true) {
+    this.growT = animate ? 0.0001 : 1;
+    this.material.uniforms.uGrow.value = this.growT;
   }
 
   update(dt: number) {
@@ -465,6 +468,7 @@ export class City {
   }
 
   dispose() {
+    this.mesh.dispose();
     this.mesh.geometry.dispose();
     this.material.dispose();
     this.labels?.dispose();

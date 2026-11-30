@@ -1,4 +1,4 @@
-import type { EntropyData, FnGraph, FunctionsMsg, InfoMsg, InspectMsg } from '../types';
+import type { EntropyData, Fn, FnGraph, FunctionsMsg, InfoMsg, InspectMsg } from '../types';
 
 export type Analysis = 'none' | 'aa' | 'aaa' | 'auto';
 export interface OutMsg {
@@ -14,6 +14,8 @@ export interface Handlers {
 export interface R2Client {
   on: Partial<Handlers>;
   open(path: string, analysis?: Analysis): Promise<void>;
+  listCities(): Promise<NearbyCity[]>;
+  refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh>;
   cmd(cmd: string, cols?: number): Promise<OutMsg>;
   query<T = unknown>(cmd: string): Promise<T | null>;
   inspect(addr: number): Promise<InspectMsg | null>;
@@ -22,6 +24,16 @@ export interface R2Client {
   blockSummary(addr: number): Promise<string>;
   functionSummary(addr: number): Promise<string>;
   close(): void;
+}
+export interface CityIdentity { path: string; fd?: number }
+export type CitySelection = 1 | -1 | { fd: number; path: string };
+export interface NearbyCity { fd: number; path: string; functions: Fn[]; mapSizes: number[] }
+export interface CityRefresh {
+  fd: number;
+  previousFd?: number;
+  info: InfoMsg;
+  functions: FunctionsMsg;
+  neighbors: NearbyCity[];
 }
 export interface CommandTransport {
   cmd(command: string, timeoutMs?: number): Promise<string>;

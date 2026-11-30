@@ -67,7 +67,7 @@ export async function createNativeClient(config: NativeConfig): Promise<R2Client
   }
   if (config.mode === 'pipe') {
     const hash = await nativeRequest('hash') as string;
-    return new CommandSession(new NativeCommandTransport('pipe'), { path: config.path!, size: config.size!, hash }, true);
+    return new CommandSession(new NativeCommandTransport('pipe'), { path: config.path!, size: config.size!, hash });
   }
   const transport = new WasmTransport();
   try {
@@ -76,6 +76,6 @@ export async function createNativeClient(config: NativeConfig): Promise<R2Client
     const bytes = await response.arrayBuffer();
     const hash = await nativeRequest('hash') as string;
     const entropy = await transport.init(bytes);
-    return new CommandSession(transport, { path: config.path!, size: config.size!, hash, entropy }, true);
+    return new CommandSession(transport, { path: config.path!, size: config.size!, hash, entropy });
   } catch (e) { transport.close(); throw e; }
 }

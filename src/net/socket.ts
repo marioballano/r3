@@ -1,6 +1,6 @@
 import type { FnGraph, InspectMsg } from '../types';
 
-import type { Analysis, Handlers, OutMsg, R2Client } from './client';
+import type { Analysis, CityIdentity, CityRefresh, CitySelection, Handlers, NearbyCity, OutMsg, R2Client } from './client';
 export type { OutMsg } from './client';
 
 export class R2Socket implements R2Client {
@@ -46,18 +46,28 @@ export class R2Socket implements R2Client {
     this.ws.send(JSON.stringify({ t: 'open', path, analysis }));
   }
 
-  private req<T>(obj: Record<string, unknown>): Promise<T> {
+  private req<T>(obj: Record<string, unknown>, timeoutMs = 120_000): Promise<T> {
     const id = this.nextId++;
     if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Connection is not open'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error('r2 request timed out')); }, 120_000);
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error('r2 request timed out')); }, timeoutMs);
       this.waiting.set(id, { resolve, reject, timer });
       this.ws.send(JSON.stringify({ ...obj, id }));
     });
   }
 
-  cmd(cmd: string, cols = 120): Promise<OutMsg> {
+  cmd(cmd: string, cols?: number): Promise<OutMsg> {
     return this.req<OutMsg>({ t: 'cmd', cmd, cols });
+  }
+
+  async listCities(): Promise<NearbyCity[]> {
+    const { cities } = await this.req<{ cities: NearbyCity[] }>({ t: 'city-list' });
+    return cities;
+  }
+
+  async refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh> {
+    const { cities } = await this.req<{ cities: CityRefresh }>({ t: 'cities', selection, current }, 720_000);
+    return cities;
   }
 
   async query<T = unknown>(cmd: string): Promise<T | null> {

@@ -16,7 +16,7 @@ const core = await WasmCore.create(wasm, new Uint8Array(binary));
 let info: InfoMsg | undefined;
 let graph: FunctionsMsg | undefined;
 const session = new CommandSession({ cmd: async c => core.cmd(c), close: () => core.close() },
-  { path: '/bin/ls', size: binary.length, hash: 'test', entropy: measureEntropy(binary) }, true);
+  { path: '/bin/ls', size: binary.length, hash: 'test', entropy: measureEntropy(binary) });
 session.on.info = m => { info = m; };
 session.on.functions = m => { graph = m; };
 try {
@@ -34,6 +34,13 @@ try {
   const [command, query] = await Promise.all([session.cmd(`s ${fn.addr}`), session.query<string>('ej scr.color')]);
   assert.equal(command.seek, fn.addr);
   assert.ok(query !== null);
+  await session.cmd(`f r3_refresh_fixture @ ${fn.addr}`);
+  const refreshed = await session.refreshCities(1, { path: info.info?.core?.file ?? info.path, fd: info.info?.core?.fd });
+  assert.equal(refreshed.info.path, '/bin/ls');
+  assert.deepEqual(refreshed.info.entropy, info.entropy);
+  assert.equal(refreshed.neighbors.length, 0);
+  assert.ok(refreshed.info.flags?.some(flag => flag.name === 'r3_refresh_fixture' && flag.addr === fn.addr));
+  assert.equal(refreshed.functions.seek, fn.addr);
   const caller = graph.functions[graph.calls[0][0]];
   const site = graph.calls[0][2];
   const callerGraph = await session.fn(caller.addr);

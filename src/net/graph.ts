@@ -82,8 +82,8 @@ export function parseBlocks(text: string): { addr: number; size: number }[][] {
   return out;
 }
 
-export function buildGraph(afl: AflEntry[], blocks: { addr: number; size: number }[][], xrefs: XrefEntry[], stringAddrs: Set<number>): GraphOut {
-  const functions: FnOut[] = afl.map((f) => ({
+export function describeFunctions(afl: AflEntry[]): FnOut[] {
+  return afl.map((f) => ({
     addr: f.addr,
     name: f.name,
     size: f.realsz ?? f.size,
@@ -100,6 +100,10 @@ export function buildGraph(afl: AflEntry[], blocks: { addr: number; size: number
     max: f.maxaddr ?? f.addr + (f.size || 1),
     sig: f.signature ?? '',
   }));
+}
+
+export function buildGraph(afl: AflEntry[], blocks: { addr: number; size: number }[][], xrefs: XrefEntry[], stringAddrs: Set<number>): GraphOut {
+  const functions = describeFunctions(afl);
 
   // Basic-block intervals. `afbj @@F` does not iterate in `aflj` order, so identify
   // each block list by the function entry it contains (disambiguated by bounds).

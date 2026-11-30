@@ -41,7 +41,7 @@ export interface EntropyData {
 }
 
 export interface BinInfo {
-  core?: { file?: string; size?: number; format?: string; type?: string; humansz?: string };
+  core?: { file?: string; fd?: number; size?: number; format?: string; type?: string; humansz?: string };
   bin?: {
     arch?: string;
     bits?: number;
@@ -58,6 +58,11 @@ export interface BinInfo {
   };
 }
 
+export interface FlagEntry {
+  name: string;
+  addr: number;
+}
+
 export interface InfoMsg {
   t: 'info';
   path: string;
@@ -71,6 +76,7 @@ export interface InfoMsg {
   imports: ImportEntry[];
   symbols: SymbolEntry[];
   entries: { vaddr: number; type?: string }[];
+  flags?: FlagEntry[];
 }
 
 export interface Fn {

@@ -93,6 +93,19 @@ export class Inspector {
     this.render();
   }
 
+  reset() {
+    this.reqId++;
+    this.cache.clear();
+    this.pdcCache.clear();
+    this.fi = -1;
+    this.seek = null;
+    this.data = null;
+    this.scroller = this.layer = this.canvas = null;
+    this.head.replaceChildren();
+    this.body.replaceChildren();
+    this.toggle(false, false);
+  }
+
   async show(fi: number, seek?: number, reveal = true) {
     const m = this.model();
     if (!m) return;
@@ -419,6 +432,7 @@ export class Inspector {
     if (text === undefined) {
       this.body.innerHTML = `<div class="ins-loading">r2 pdc · decompiling ${esc(m.fns[fi].name)}…</div>`;
       text = (await this.sock()?.pdc(m.fns[fi].addr)) ?? '';
+      if (this.model() !== m) return;
       this.pdcCache.set(fi, text);
       if (this.fi !== fi || this.tab !== 'pseudo') return;
     }

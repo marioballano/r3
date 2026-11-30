@@ -140,7 +140,8 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 | `G` | walk the city or return to orbit |
 | `WASD` or `↑ ↓`, `Shift` + `WASD` or arrows, `Space` | walk, sprint, jump |
 | `← →` then `E` | choose and take a room exit without walking to it |
-| `Tab` / `Shift Tab`, `Space` | cycle calls, clear selection, and follow the selected function |
+| `Tab` / `Shift Tab` | city: refresh open binaries and focus the next or previous city |
+| `Tab` / `Shift Tab`, `Space` | room: cycle calls, clear selection, and follow the selected function |
 | `M`, `Backspace`, `X` | open or close the building map, go back a room, exit to the street |
 | `[` / `]` | page through a long block summary |
 | `I` | Inspector |
@@ -152,6 +153,10 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 | `Esc` | close the console or back out (core/constellation → city, clear focus) |
 
 ### The shell
+
+In the city view, `Tab` checks for open binaries and selects the next city. `Shift Tab` goes the other way. Press `H` for the hexagonal overview. In walking mode (`G`), cross another city's border to enter that binary while keeping your heading. r3 shows the binary's name and loads its function buildings and street signs. The first visit runs analysis if needed. Later switches reuse that analysis until a shell command changes the session. With one binary open, `Tab` refreshes its metadata and flags.
+
+r3 enables `bin.aslr` for additional opens. With an updated radare2 backend, `o <file>` adds a nearby city at a separate address and `o <file> <base>` forces a specific base. Cities without attributable functions display their mapped regions.
 
 Press `:` to open the console across the top half of the screen. Type a command and press `Enter` to see
 its output from the live r2 session in colour. Press `Esc` to return to the current 3D view. Some commands
@@ -166,8 +171,7 @@ also move the world:
 
 Meta commands: `:tour`, `:home`, `:drone`, `:open`, `:music on|off|vol N`, `:fx low|med|high|auto`, `:help`.
 
-Once a binary is loaded the session runs with `cfg.sandbox=true`, so shell escapes (`!`) and file access are
-blocked. `q` and visual modes are intercepted.
+The 3D shell intercepts quit commands, direct shell escapes and terminal visual modes.
 
 ### r2clippy
 

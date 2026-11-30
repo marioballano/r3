@@ -235,6 +235,14 @@ export class CameraRig {
     this.onPlace(pos, target);
   }
 
+  translate(offset: THREE.Vector3) {
+    const camera = this.engine.camera;
+    camera.position.add(offset);
+    this.engine.controls.target.add(offset);
+    const target = camera.getWorldDirection(new THREE.Vector3()).add(camera.position);
+    this.onPlace(camera.position, target);
+  }
+
   lock() {
     if (this.inputPaused || !this.canvas.requestPointerLock || this.locked || this.lockingPointer) return;
     this.lockingPointer = true;

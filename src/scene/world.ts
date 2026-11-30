@@ -15,16 +15,44 @@ import { Constellation } from './constellation';
 import { CameraRig } from './camera';
 import { BlockRoom, EYE_HEIGHT, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
 import { DoorNames } from './doornames';
+import { LabelField } from './labels';
 import { archFrameGeometry, archHalfWidthAt, STREET_ARCH } from './doorway';
 import { DoorSightline, EntranceVista, FacadeStrings, PassageRoomView } from './entryvista';
 import { corridorEntrances, isDirectPassage, WalkPassage, type PassageEnd } from './passage';
 import { globals } from '../shaders/common';
 import type { Fn, FnGraph, InfoMsg } from '../types';
+import type { NearbyCity } from '../net/client';
 import type { Model } from '../model';
 import { audio } from '../audio/audio';
 
 export type View = 'city' | 'constellation' | 'function' | 'interior';
 export type RoomMotion = 'door' | 'lift' | 'slide' | 'quick' | 'warp';
+
+const HEX_APOTHEM = Math.sqrt(3) / 2;
+
+type CityDistrict = { fd: number; path: string; center: THREE.Vector3; apothem: number };
+
+function hexDistance(x: number, z: number) {
+  return Math.max(Math.abs(x), Math.abs(x / 2 + z * HEX_APOTHEM), Math.abs(x / 2 - z * HEX_APOTHEM));
+}
+
+function hexCityPositions(count: number, spacing: number) {
+  const positions = [new THREE.Vector3()];
+  const directions = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  for (let ring = 1; positions.length < count; ring++) {
+    let column = -ring;
+    let row = ring;
+    for (const [dc, dr] of directions) {
+      for (let step = 0; step < ring; step++) {
+        if (positions.length === count) return positions;
+        positions.push(new THREE.Vector3(spacing * (column + row / 2), 0, spacing * row * HEX_APOTHEM));
+        column += dc;
+        row += dr;
+      }
+    }
+  }
+  return positions;
+}
 
 export type Pick =
   | { kind: 'tower'; fi: number; addr: number; tower: Tower }
@@ -43,6 +71,7 @@ export interface WorldEvents {
   previewStrings?: (tower: Tower) => Promise<void>;
   roomExit?: (exit: RoomExit) => void;
   walkHint?: (tower: Tower | null, exit?: RoomExit) => void;
+  enterCity?: (city: { fd: number; path: string }) => boolean;
 }
 
 function fakeFunctions(n: number): Fn[] {
@@ -74,6 +103,12 @@ export class World {
   focus: FocusLayer | null = null;
   info: InfoMsg | null = null;
   private cityGroup = new THREE.Group();
+  private nearbyCities: { data: NearbyCity; city: City }[] = [];
+  private cityDistricts: CityDistrict[] = [];
+  private activeCityFd?: number;
+  private enteredDistrict?: number;
+  private cityNames: LabelField | null = null;
+  private cityMarkers: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[] = [];
   private ground: ReturnType<typeof createGround>;
   private sky: ReturnType<typeof createSky>;
   private tunnel: THREE.Mesh;
@@ -184,6 +219,7 @@ export class World {
       if (this.view === 'function') this.func?.updateLod(this.lod?.camera ?? engine.camera, this.lod?.viewH);
       if (this.rig.mode === 'walk' && !this.rig.walkBlocked) {
         if (this.view === 'city' && !this.passage) {
+          this.checkCityBorder();
           this.updateStreetVista(t);
           this.updateFacadeStrings(t);
           this.updateSuburbs();
@@ -342,7 +378,7 @@ export class World {
     return `${Math.round(p.x / spacing)},${Math.round(p.z / spacing)}`;
   }
 
-  private setStreetLayout(walking: boolean) {
+  private setStreetLayout(walking: boolean, updateDistricts = true) {
     const city = this.city;
     if (!city?.setSpacing(walking ? WALK_CELL : CELL)) return;
     this.clearFacadeStrings();
@@ -365,6 +401,7 @@ export class World {
       this.clearFocus(false);
       this.setFocus(fi, depth);
     }
+    if (updateDistricts && this.nearbyCities.length) this.layoutDistricts();
   }
 
   private nearbyTowers(p: THREE.Vector3, reach = 1) {
@@ -551,21 +588,25 @@ export class World {
     this.rig.walkFloor = EYE_HEIGHT;
     this.rig.zeroGravity = false;
     this.rig.setMode('walk');
+    this.showStreetLevel();
+    this.ev.caption?.('');
+    const frame = this.streetFrame(tower);
+    if (approach) void this.flyTo(frame.pos, frame.target, 2.65, 'sine.inOut');
+    else if (!preservePosition) this.rig.place(frame.pos, frame.target);
+    this.updateStreetVista(this.engine.time);
+  }
+
+  private showStreetLevel() {
     this.engine.setReadingView(true);
     this.engine.bloom.intensity = 0.28;
     this.city?.setStreetLevel(true);
     this.sky.material.uniforms.uIntensity.value = 0.52;
-    this.ev.caption?.('');
     if (this.entrances) this.entrances.visible = true;
     if (!this.doorNames && this.city) {
       this.doorNames = new DoorNames(this.city);
       this.cityGroup.add(this.doorNames.group);
     }
     if (this.doorNames) this.doorNames.group.visible = true;
-    const frame = this.streetFrame(tower);
-    if (approach) void this.flyTo(frame.pos, frame.target, 2.65, 'sine.inOut');
-    else if (!preservePosition) this.rig.place(frame.pos, frame.target);
-    this.updateStreetVista(this.engine.time);
   }
 
   stopWalking(restore = false) {
@@ -621,17 +662,25 @@ export class World {
   }
 
   // ------------------------------------------------------------ data
-  loadInfo(info: InfoMsg) {
+  loadInfo(info: InfoMsg, animate = true) {
+    if (animate || this.info?.hash !== info.hash || this.info.path !== info.path) audio.seed(info.hash || `${info.path}:${info.size}`);
     this.info = info;
-    audio.seed(info.hash);
-    this.engine.glitch(0.5, 0.6);
+    if (animate) this.engine.glitch(0.5, 0.6);
   }
 
-  loadModel(model: Model) {
+  loadModel(model: Model, animate = true, keepWalking = false) {
+    this.stopTour();
     this.clearRoom();
-    this.stopWalking();
+    if (!keepWalking) {
+      this.stopWalking();
+      this.rig.walkBlocked = false;
+    }
+    this.doorway = null;
     this.model = model;
     this.placeholder = false;
+    this.hovered = null;
+    this.hoverKey = '';
+    this.pointerDirty = true;
     this.clearFocus();
     if (this.constel) {
       this.engine.scene.remove(this.constel.group);
@@ -674,16 +723,207 @@ export class World {
       },
       color: (fi) => city.towerOfFn(fi)?.color ?? new THREE.Color(0xffd23a),
     });
-    this.arcs.material.uniforms.uReveal.value = 0;
-    gsap.to(this.arcs.material.uniforms.uReveal, { value: 1, duration: 4, delay: 1.5, ease: 'power1.in' });
+    this.arcs.material.uniforms.uReveal.value = animate ? 0 : 1;
+    if (animate) gsap.to(this.arcs.material.uniforms.uReveal, { value: 1, duration: 4, delay: 1.5, ease: 'power1.in' });
     this.cityGroup.add(this.arcs.mesh);
-    city.rise();
+    city.rise(animate);
+    if (keepWalking) {
+      this.setStreetLayout(true, false);
+      this.showStreetLevel();
+    }
+    if (!animate) return;
     this.ground.pulse();
     this.engine.flash(0.35, 0.8);
     this.engine.glitch(0.8, 0.7);
     audio.impact();
     const R = city.radius;
     this.flyTo(new THREE.Vector3(R * 1.25, R * 0.6 + 45, R * 1.7), new THREE.Vector3(0, 12, 0), 4.5);
+  }
+
+  clearNearbyCities() {
+    this.updateNeighbors([]);
+    this.clearDistrictMarkers();
+    this.cityDistricts = [];
+    this.activeCityFd = undefined;
+    this.enteredDistrict = undefined;
+  }
+
+  private clearDistrictMarkers() {
+    for (const marker of this.cityMarkers) {
+      this.cityGroup.remove(marker);
+      marker.geometry.dispose();
+      marker.material.dispose();
+      marker.dispose();
+    }
+    this.cityMarkers = [];
+    if (this.cityNames) {
+      this.cityGroup.remove(this.cityNames.mesh);
+      this.cityNames.dispose();
+      this.cityNames = null;
+    }
+  }
+
+  private updateNeighbors(neighbors: NearbyCity[]) {
+    const old = new Map(this.nearbyCities.map(neighbor => [neighbor.data.fd, neighbor]));
+    this.nearbyCities = neighbors.map(data => {
+      const previous = old.get(data.fd);
+      const functions = previous?.data.functions;
+      if (previous?.data.path === data.path && functions?.length === data.functions.length && functions.every((fn, i) => {
+        const next = data.functions[i];
+        return fn.addr === next.addr && fn.name === next.name && fn.size === next.size && fn.nbbs === next.nbbs && fn.cc === next.cc;
+      })) {
+        old.delete(data.fd);
+        return { data, city: previous.city };
+      }
+      const city = new City(data.functions, null, false);
+      city.rise(false);
+      this.cityGroup.add(city.group);
+      return { data, city };
+    });
+    for (const { city } of old.values()) {
+      this.cityGroup.remove(city.group);
+      city.dispose();
+    }
+  }
+
+  showNearbyCities(neighbors: NearbyCity[], fd: number, options: { focus?: boolean; crossing?: boolean } = {}) {
+    const oldTarget = this.cityDistricts.find(city => city.fd === fd);
+    const oldFd = this.activeCityFd;
+    this.activeCityFd = fd;
+    this.updateNeighbors(neighbors);
+    this.layoutDistricts();
+    if (!this.city) return;
+    if (this.rig.mode === 'walk') {
+      if (options.crossing && oldTarget) {
+        const eye = this.engine.camera.position;
+        const local = eye.clone().sub(oldTarget.center);
+        const apothem = this.cityDistricts.find(city => city.fd === fd)?.apothem ?? oldTarget.apothem;
+        const scale = apothem / oldTarget.apothem;
+        local.x *= scale;
+        local.z *= scale;
+        this.rig.translate(local.sub(eye));
+        this.updateSuburbs();
+      } else if (options.focus) {
+        const entry = this.info?.entries?.[0]?.vaddr;
+        const tower = (entry === undefined ? null : this.city.towerAt(entry)) ?? this.city.towers[0];
+        if (tower) this.startStreet(tower);
+      }
+      if (options.focus || options.crossing) this.beforeWalk = this.nearbyCityFrame();
+    } else if (options.focus && neighbors.length) {
+      // The active city is the origin. Translate the old view before framing the new selection.
+      if (oldFd !== fd && oldTarget) this.rig.translate(oldTarget.center.clone().negate());
+      const { pos, target } = this.nearbyCityFrame();
+      const focus = target.clone().setY(0).multiplyScalar(-0.2);
+      void this.flyTo(pos.add(focus), target.add(focus), 0.38, 'power2.out');
+    }
+  }
+
+  private layoutDistricts() {
+    this.clearDistrictMarkers();
+    this.cityDistricts = [];
+    const active = this.city;
+    if (!active || this.activeCityFd === undefined || !this.nearbyCities.length) return;
+    const fd = this.activeCityFd;
+    const cities = [
+      { fd, path: this.info?.path ?? '', city: active, mapSizes: this.info?.sections.map(section => section.vsize || section.size) ?? [] },
+      ...this.nearbyCities.map(({ data, city }) => ({ ...data, city })),
+    ].sort((a, b) => a.fd - b.fd);
+    for (const { city } of this.nearbyCities) city.setSpacing(active.spacing);
+    const radii = cities.map(({ city }) => city.radius).sort((a, b) => b - a);
+    const hexes = hexCityPositions(cities.length, radii[0] + radii[1] + 30);
+    const center = hexes[cities.findIndex(city => city.fd === fd)];
+    const rings = new THREE.InstancedMesh(new THREE.RingGeometry(0.975, 1, 6).rotateX(-Math.PI / 2).rotateY(Math.PI / 6),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), cities.length);
+    const regions: { x: number; z: number; height: number; color: THREE.Color }[] = [];
+    const matrix = new THREE.Matrix4();
+    const labels = cities.map(({ fd: id, path, city, mapSizes }, i) => {
+      const offset = hexes[i].clone().sub(center);
+      const color = new THREE.Color(city === active ? 0xa6f6ff : 0xa89cf9);
+      const apothem = city.radius + 12;
+      const radius = apothem / HEX_APOTHEM;
+      this.cityDistricts.push({ fd: id, path, center: offset, apothem });
+      rings.setMatrixAt(i, matrix.makeScale(radius, 1, radius).setPosition(offset.x, 0.1, offset.z));
+      rings.setColorAt(i, color);
+      city.group.position.copy(offset);
+      if (!city.towers.length) {
+        const sizes = mapSizes.filter(size => Number.isFinite(size) && size > 0).slice(0, 16);
+        City.layout(sizes.length).forEach(([col, row], index) => {
+          regions.push({ x: offset.x + col * 19, z: offset.z + row * 19, height: Math.min(32, 2 + 1.25 * Math.log2(sizes[index])), color });
+        });
+      }
+      return {
+        text: path.split('/').at(-1) || path,
+        color,
+        position: offset.clone().setY(Math.max(city.maxHeight, city.towers.length ? 0 : 32) + 16),
+        size: 9 + city.radius * 0.05,
+      };
+    });
+    rings.computeBoundingSphere();
+    this.cityMarkers.push(rings);
+    this.cityGroup.add(rings);
+    if (regions.length) {
+      const blocks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), regions.length);
+      regions.forEach(({ x, z, height, color }, i) => {
+        blocks.setMatrixAt(i, matrix.makeScale(11, height, 11).setPosition(x, height / 2, z));
+        blocks.setColorAt(i, color.clone().multiplyScalar(0.36));
+      });
+      blocks.computeBoundingSphere();
+      this.cityMarkers.push(blocks);
+      this.cityGroup.add(blocks);
+    }
+    this.cityNames = new LabelField(labels);
+    this.cityGroup.add(this.cityNames.mesh);
+    this.nearbyCityFrame();
+  }
+
+  private checkCityBorder() {
+    if (this.rig.flying || this.transitioning) return;
+    const { x, z } = this.engine.camera.position;
+    const district = this.cityDistricts.find(city => city.fd !== this.activeCityFd
+      && hexDistance(x - city.center.x, z - city.center.z) <= city.apothem);
+    if (!district) {
+      this.enteredDistrict = undefined;
+    } else if (this.enteredDistrict !== district.fd && this.ev.enterCity?.(district)) {
+      this.enteredDistrict = district.fd;
+    }
+  }
+
+  highlightDistrict(pendingFd?: number) {
+    const rings = this.cityMarkers[0];
+    if (!rings) return;
+    const color = new THREE.Color();
+    this.cityDistricts.forEach((city, i) => rings.setColorAt(i, color.setHex(
+      city.fd === pendingFd ? 0xffd23a : city.fd === this.activeCityFd ? 0xa6f6ff : 0xa89cf9,
+    )));
+    if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
+  }
+
+  private nearbyCityFrame() {
+    const bounds = new THREE.Box3();
+    for (const city of [this.city!, ...this.nearbyCities.map(neighbor => neighbor.city)]) {
+      const r = (city.radius + 12) / HEX_APOTHEM + 8;
+      const { x, z } = city.group.position;
+      bounds.expandByPoint(new THREE.Vector3(x - r, 0, z - r));
+      bounds.expandByPoint(new THREE.Vector3(x + r, Math.max(city.maxHeight, 32) + 35, z + r));
+    }
+    const camera = this.engine.camera;
+    const slope = Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV()) / 2);
+    const shift = camera.view?.enabled ? Math.abs(camera.view.offsetX) : 0;
+    const aspect = Math.max(0.1, (window.innerWidth - 2 * shift) / window.innerHeight);
+    const half = bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+    const pitch = Math.PI / 6;
+    const cos = Math.cos(pitch);
+    const sin = Math.sin(pitch);
+    const distance = 1.12 * Math.max(half.x / (slope * aspect), (half.y * cos + half.z * sin) / slope)
+      + half.z * cos + half.y * sin;
+    this.engine.controls.maxDistance = Math.max(2400, distance * 1.5);
+    camera.far = Math.max(9000, distance * 3);
+    camera.updateProjectionMatrix();
+    this.setFog(Math.max(this.city!.radius, distance));
+    if (this.cityNames) this.cityNames.material.uniforms.uFadeFar.value = Math.max(1000, distance * 2.5);
+    const target = bounds.getCenter(new THREE.Vector3());
+    const pos = target.clone().add(new THREE.Vector3(0, distance * sin, distance * cos));
+    return { pos, target };
   }
 
   // ------------------------------------------------------------ camera
@@ -915,6 +1155,7 @@ export class World {
     this.engine.controls.maxDistance = 2400;
     this.engine.camera.far = 9000;
     this.engine.camera.updateProjectionMatrix();
+    if (view === 'city' && this.nearbyCities.length) this.nearbyCityFrame();
     this.rig.minY = view === 'city' ? 1.5 : -1e9;
     this.rig.liftAxis.set(0, view === 'function' ? 0 : 1, view === 'function' ? 1 : 0);
     this.setFog(this.fogRadius);
@@ -1303,6 +1544,10 @@ export class World {
       const o = this.constel.overview();
       return this.flyTo(o.pos, o.target, 1.6);
     }
+    if (this.nearbyCities.length) {
+      const frame = this.nearbyCityFrame();
+      return this.flyTo(frame.pos, frame.target, 1.6);
+    }
     const R = this.city?.radius ?? 120;
     return this.flyTo(new THREE.Vector3(R * 1.5, R * 1.1 + 80, R * 2.0), new THREE.Vector3(0, 10, 0), 2.6);
   }
@@ -1332,6 +1577,7 @@ export class World {
             duration: 7,
             ease: 'sine.inOut',
             onUpdate: () => {
+              if (!this.touring) return;
               this.engine.camera.position.set(Math.cos(a.t) * (H + 60), 45, Math.sin(a.t) * (H + 60));
               this.engine.controls.target.set(Math.cos(a.t + 0.5) * H, 30, Math.sin(a.t + 0.5) * H);
             },

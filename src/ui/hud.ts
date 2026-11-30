@@ -75,6 +75,8 @@ export class Hud {
           'shell ',
           h('kbd', {}, 'Alt ←'),
           'back ',
+          h('kbd', {}, 'Tab'),
+          'cities ',
           h('kbd', {}, '?'),
           'clippy ',
         ),
@@ -92,10 +94,12 @@ export class Hud {
     this.audioControl.setAttribute('aria-pressed', String(!muted));
   }
 
-  setInfo(m: InfoMsg) {
-    scramble(this.file, m.path, 700);
+  setInfo(m: InfoMsg, animate = true) {
+    scramble(this.file, m.path, animate ? 700 : 0);
     const b = m.info?.bin ?? {};
-    this.meta.innerHTML = `<span>${(m.format ?? m.info?.core?.format ?? '?').toUpperCase()}</span> · ${b.arch ?? '?'}/${b.bits ?? '?'} · ${b.os ?? '?'} · ${humanSize(m.size)} · sha256 <span>${m.hash.slice(0, 16)}</span>`;
+    this.meta.replaceChildren(h('span', {}, (m.format ?? m.info?.core?.format ?? '?').toUpperCase()),
+      ` · ${b.arch ?? '?'}/${b.bits ?? '?'} · ${b.os ?? '?'} · ${humanSize(m.size)}`);
+    if (/^[\da-f]{64}$/i.test(m.hash)) this.meta.append(' · sha256 ', h('span', {}, m.hash.slice(0, 16)));
     this.entropy = m.entropy;
     this.setStats({ sections: m.sections.length, strings: m.strings.length, imports: m.imports.length, symbols: m.symbols.length });
     this.drawEntropy();
@@ -123,11 +127,11 @@ export class Hud {
     this.drawEntropy();
   }
 
-  setView(v: string) {
-    scramble(this.viewEl, v, 400);
+  setView(v: string, ms = 400) {
+    scramble(this.viewEl, v, ms);
   }
 
-  caption(a: string, b = '') {
+  caption(a: string, b = '', ms = 500) {
     const [c1, c2] = this.cap.children as unknown as HTMLElement[];
     clearTimeout(this.capTimer);
     if (!a) {
@@ -135,7 +139,7 @@ export class Hud {
       return;
     }
     this.cap.style.opacity = '1';
-    scramble(c1, a, 500);
+    scramble(c1, a, ms);
     c2.textContent = b;
     this.capTimer = window.setTimeout(() => (this.cap.style.opacity = '0'), 6000);
   }

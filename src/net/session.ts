@@ -1,17 +1,27 @@
 // Analysis and inspection use only the command interface: no Node or HTTP dependency.
 import { validEntropy } from './entropy';
-import type { BinInfo, FnGraph, InfoMsg, InspectMsg } from '../types';
-import { buildGraph, parseBlocks, type AflEntry, type XrefEntry } from './graph';
-import type { Analysis, CommandTransport, Handlers, OutMsg, R2Client, Target } from './client';
+import type { BinInfo, FnGraph, FunctionsMsg, InfoMsg, InspectMsg } from '../types';
+import { buildGraph, describeFunctions, parseBlocks, type AflEntry, type XrefEntry } from './graph';
+import type { Analysis, CityIdentity, CityRefresh, CitySelection, CommandTransport, Handlers, NearbyCity, OutMsg, R2Client, Target } from './client';
 
 const sample = <T>(a: T[], n: number): T[] => a.length <= n ? a : Array.from({ length: n }, (_, i) => a[Math.floor(i * a.length / n)]);
 const clipped = (s: string) => s.length > 512 * 1024 ? s.slice(0, 512 * 1024) + '\n[r3] output truncated\n' : s;
+type OpenFile = { fd: number; uri: string; size: number; raised: boolean };
+type OpenBinary = { iofd: number; bfid: number; name?: string; addr?: number };
+type AddressMap = { fd: number; from: number; to: number };
+type OpenCity = OpenFile & { path: string; bfid?: number; key: string; maps: AddressMap[] };
+type CitySnapshot = { info: InfoMsg; functions: FunctionsMsg; revision: number };
 
 export class CommandSession implements R2Client {
   on: Partial<Handlers> = {};
   private closed = false;
+  private originalPath: string | null = null;
+  private analyzedBinaries = new Set<string>();
+  private citySnapshots = new Map<string, CitySnapshot>();
+  private initialCity: CitySnapshot | null = null;
+  private cityRevision = 0;
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private transport: CommandTransport, private target: Target, private lockSandbox = false) {}
+  constructor(private transport: CommandTransport, private target: Target) {}
 
   private transaction<T>(fn: () => Promise<T>): Promise<T> {
     const result = this.queue.then(() => {
@@ -25,47 +35,186 @@ export class CommandSession implements R2Client {
     const out = await this.transport.cmd(cmd, 120_000);
     try { return JSON.parse(out) as T; } catch { return null; }
   }
+
+  private async readInfo(target: Target, status?: Handlers['status']): Promise<InfoMsg> {
+    status?.('reading headers', 0.08);
+    const info = await this.json<BinInfo>('ij');
+    const size = target.size || info?.core?.size || 0;
+    status?.('mapping sections', 0.12);
+    const sections = await this.json<InfoMsg['sections']>('iSj') ?? [];
+    status?.('measuring entropy', 0.16);
+    const rawEntropy = target.entropy ?? await this.json<unknown>('p=ej 256 @ 0 @e:zoom.in=raw,io.va=false');
+    const entropy = validEntropy(rawEntropy) ? rawEntropy : null;
+    status?.('harvesting strings', 0.2);
+    const strings = sample(await this.json<InfoMsg['strings']>('izj') ?? [], 20000)
+      .map(x => ({ ...x, string: x.string?.length > 200 ? x.string.slice(0, 200) + '…' : x.string }));
+    const imports = await this.json<InfoMsg['imports']>('iij') ?? [];
+    const symbols = sample(await this.json<InfoMsg['symbols']>('isj') ?? [], 3000);
+    const entries = await this.json<InfoMsg['entries']>('iej') ?? [];
+    return { t: 'info', ...target, size, format: target.format ?? info?.core?.format ?? null,
+      info, sections, entropy, strings, imports, symbols, entries };
+  }
+
+  private async readFunctions(info: InfoMsg, afl: AflEntry[], status?: Handlers['status']): Promise<FunctionsMsg> {
+    status?.('mapping basic blocks', 0.95);
+    const blocks = parseBlocks(await this.transport.cmd('afbj @@F', 120_000));
+    status?.('tracing cross-references', 0.97);
+    const xrefs = await this.json<XrefEntry[]>('axlj') ?? [];
+    const graph = buildGraph(afl, blocks, xrefs, new Set(info.strings.map(x => x.vaddr)));
+    const seek = parseInt((await this.transport.cmd('s')).trim(), 16);
+    status?.('building city', 0.99);
+    return { t: 'functions', ...graph, seek: Number.isFinite(seek) ? seek : null };
+  }
+
+  private async readFlags(): Promise<NonNullable<InfoMsg['flags']>> {
+    const flags = await this.json<NonNullable<InfoMsg['flags']>>('fj');
+    return (Array.isArray(flags) ? flags : []).filter(flag => typeof flag.name === 'string' && Number.isSafeInteger(flag.addr));
+  }
+
+  private async readCityFiles() {
+    const [openFiles, binFiles, addressMaps, seek] = (await this.transport.cmd('oj;obj;omj;s', 120_000)).trim().split('\n');
+    const opened = JSON.parse(openFiles) as OpenFile[];
+    const objects = JSON.parse(binFiles) as OpenBinary[] | null;
+    const maps = JSON.parse(addressMaps) as AddressMap[] | null;
+    if (!Array.isArray(opened)) throw new Error('Could not read open files from radare2');
+    const files = opened.filter(file => Number.isSafeInteger(file.fd) && file.fd >= 0 && typeof file.uri === 'string' && !file.uri.startsWith('null://'));
+    if (!files.length) throw new Error('No open binaries');
+    const objectsByFd = new Map((Array.isArray(objects) ? objects : []).map(bin => [bin.iofd, bin]));
+    const raisedFile = files.find(file => file.raised);
+    const binaries = files.filter(file => objectsByFd.has(file.fd));
+    if (!binaries.length) binaries.push(raisedFile ?? files[0]);
+    binaries.sort((a, b) => a.fd - b.fd);
+    const binaryFds = new Set(binaries.map(file => file.fd));
+    const ownedMaps = (Array.isArray(maps) ? maps : []).filter(map => binaryFds.has(map.fd));
+    const cities: OpenCity[] = binaries.map(file => {
+      const obj = objectsByFd.get(file.fd);
+      const path = obj?.name || file.uri;
+      const ranges = ownedMaps.filter(map => map.fd === file.fd);
+      // Another binary can change ownership by mapping over these addresses.
+      const related = ownedMaps.filter(map => map.fd === file.fd || ranges.some(range => map.from <= range.to && map.to >= range.from));
+      const key = JSON.stringify([file.fd, obj?.bfid, obj?.addr, path, file.size,
+        [...new Set(related.map(({ fd, from, to }) => `${fd}:${from}:${to}`))].sort()]);
+      return { ...file, path, bfid: obj?.bfid, key, maps: ranges };
+    });
+    const keys = new Set(cities.map(city => city.key));
+    for (const key of this.citySnapshots.keys()) if (!keys.has(key)) this.citySnapshots.delete(key);
+    for (const key of this.analyzedBinaries) if (!keys.has(key)) this.analyzedBinaries.delete(key);
+    const initial = this.initialCity;
+    if (initial) {
+      this.initialCity = null;
+      const city = cities.find(city => city.fd === initial.info.info?.core?.fd && city.path === this.originalPath)
+        ?? cities.find(city => city.path === this.originalPath);
+      if (city && cities.length === 1) this.citySnapshots.set(city.key, initial);
+    }
+    // WASM can keep separate I/O and binary descriptors for the same file.
+    const raised = cities.find(city => city.raised) ?? cities.find(city => city.uri === raisedFile?.uri);
+    return { cities, raised, seek: parseInt(seek, 16) };
+  }
+
+  private describeCity(city: OpenCity, functions = this.citySnapshots.get(city.key)?.functions.functions ?? []): NearbyCity {
+    const mapSizes = [...new Map(city.maps.map(({ from, to }) => [`${from}:${to}`, to - from + 1])).values()];
+    return { fd: city.fd, path: city.path, functions, mapSizes };
+  }
+
+  listCities(): Promise<NearbyCity[]> {
+    return this.transaction(async () => (await this.readCityFiles()).cities.map(city => this.describeCity(city)));
+  }
+
   async open(_path: string, analysis: Analysis = 'auto') {
     const status = (s: string, p: number) => {
       if (this.closed) throw new Error('Session closed');
       this.on.status?.(s, p);
     };
     await this.transaction(async () => {
-      await this.transport.cmd('e scr.color=0;e scr.interactive=false;e scr.utf8=true;e scr.prompt=false');
-      status('reading headers', 0.08);
-      const info = await this.json<BinInfo>('ij');
-      const size = this.target.size || info?.core?.size || 0;
-      status('mapping sections', 0.12);
-      const sections = await this.json<InfoMsg['sections']>('iSj') ?? [];
-      status('measuring entropy', 0.16);
-      const rawEntropy = this.target.entropy ?? await this.json<unknown>('p=ej 256 @ 0 @e:zoom.in=raw,io.va=false');
-      const entropy = validEntropy(rawEntropy) ? rawEntropy : null;
-      status('harvesting strings', 0.2);
-      const strings = sample(await this.json<InfoMsg['strings']>('izj') ?? [], 20000)
-        .map(x => ({ ...x, string: x.string?.length > 200 ? x.string.slice(0, 200) + '…' : x.string }));
-      const imports = await this.json<InfoMsg['imports']>('iij') ?? [];
-      const symbols = sample(await this.json<InfoMsg['symbols']>('isj') ?? [], 3000);
-      const entries = await this.json<InfoMsg['entries']>('iej') ?? [];
-      if (this.lockSandbox) await this.transport.cmd('e cfg.sandbox=true');
+      await this.transport.cmd('e scr.color=0;e scr.interactive=false;e scr.utf8=true;e scr.prompt=false;e bin.aslr=true');
+      const info = await this.readInfo(this.target, status);
+      this.originalPath = info.info?.core?.file ?? this.target.path;
+      info.flags = await this.readFlags();
       status('headers ready', 0.25);
-      this.on.info?.({ t: 'info', ...this.target, size, format: this.target.format ?? info?.core?.format ?? null,
-        info, sections, entropy, strings, imports, symbols, entries });
-      const command = analysis === 'auto' ? (size <= 4 * 1024 * 1024 ? 'aaa' : 'aa') : analysis;
+      this.on.info?.(info);
+      const command = analysis === 'auto' ? (info.size <= 4 * 1024 * 1024 ? 'aaa' : 'aa') : analysis;
       if (command !== 'none') {
         status(`analysis :: ${command}`, 0.3);
         await this.transport.cmd(command, 10 * 60_000);
       }
       status('enumerating functions', 0.94);
       const afl = await this.json<AflEntry[]>('aflj') ?? [];
-      status('mapping basic blocks', 0.95);
-      const blocks = parseBlocks(await this.transport.cmd('afbj @@F', 120_000));
-      status('tracing cross-references', 0.97);
-      const xrefs = await this.json<XrefEntry[]>('axlj') ?? [];
-      const graph = buildGraph(afl, blocks, xrefs, new Set(strings.map(x => x.vaddr)));
-      const seek = parseInt((await this.transport.cmd('s')).trim(), 16);
-      status('building city', 0.99);
-      this.on.functions?.({ t: 'functions', ...graph, seek: Number.isFinite(seek) ? seek : null });
+      const functions = await this.readFunctions(info, afl, status);
+      this.initialCity = { info, functions, revision: this.cityRevision };
+      this.on.functions?.(functions);
       status('online', 1);
+    });
+  }
+
+  refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh> {
+    return this.transaction(async () => {
+      const { cities, raised, seek: oldSeek } = await this.readCityFiles();
+      const previous = cities.find(city => city.fd === current.fd && city.path === current.path)
+        ?? cities.find(city => city.path === current.path);
+      const selected = typeof selection === 'object'
+        ? cities.find(city => city.fd === selection.fd && city.path === selection.path)
+        : previous ? cities[(cities.indexOf(previous) + selection + cities.length) % cities.length] : raised ?? cities[0];
+      if (!selected) throw new Error('That binary is no longer open');
+      const path = selected.path;
+      const switching = selected !== raised && selected.bfid !== undefined;
+      const belongsTo = (addr: number, fd: number) => cities.length === 1 || (
+        cities.some(city => city.fd === fd && city.maps.some(map => addr >= map.from && addr <= map.to)) &&
+        !cities.some(city => city.fd !== fd && city.maps.some(map => addr >= map.from && addr <= map.to))
+      );
+      const result = (info: InfoMsg, functions: FunctionsMsg, afl?: AflEntry[]): CityRefresh => ({
+        fd: selected.fd, previousFd: previous?.fd, info, functions,
+        neighbors: cities.filter(city => city !== selected).map(city => this.describeCity(city, afl
+          ? describeFunctions(afl.filter(fn => belongsTo(fn.addr, city.fd))) : undefined)),
+      });
+      const parked = raised && this.citySnapshots.get(raised.key);
+      if (parked && Number.isSafeInteger(oldSeek) && belongsTo(oldSeek, raised.fd)) parked.functions.seek = oldSeek;
+      try {
+        const cached = this.citySnapshots.get(selected.key);
+        if (cities.length > 1 && cached?.revision === this.cityRevision) {
+          const seek = !switching && Number.isSafeInteger(oldSeek) && belongsTo(oldSeek, selected.fd) ? oldSeek : cached.functions.seek;
+          const commands = [];
+          if (switching) commands.push(`op ${selected.fd}`);
+          if (seek !== null && (switching || seek !== oldSeek)) commands.push(`s ${seek}`);
+          if (commands.length) await this.transport.cmd(commands.join(';'));
+          return result(cached.info, { ...cached.functions, seek });
+        }
+        if (switching) await this.transport.cmd(`op ${selected.fd}`);
+        const original = path === this.target.path || (this.target.entropy && path === this.originalPath);
+        const target: Target = original ? { ...this.target, size: selected.size }
+          : { path, size: selected.size, hash: '' };
+        const info = await this.readInfo(target);
+        if (switching && info.info?.core?.fd !== undefined && info.info.core.fd !== selected.fd) {
+          throw new Error(`Could not select ${selected.uri}`);
+        }
+
+        // Analysis and flags are shared by address in r2. Only attribute addresses owned by one binary.
+        let afl = await this.json<AflEntry[]>('aflj') ?? [];
+        const hasCode = info.sections.some(section => section.perm?.includes('x') && belongsTo(section.vaddr, selected.fd));
+        if (cities.length > 1 && path !== this.originalPath && hasCode && !this.analyzedBinaries.has(selected.key)) {
+          if (!afl.some(fn => belongsTo(fn.addr, selected.fd) && !/^(?:sym\.)?imp\./.test(fn.name))) {
+            const analysis = info.size <= 4 * 1024 * 1024 ? 'aaa' : 'aa';
+            await this.transport.cmd(`${analysis} @e:anal.in=bin.sections.x`, 10 * 60_000);
+            afl = await this.json<AflEntry[]>('aflj') ?? [];
+          }
+          this.analyzedBinaries.add(selected.key);
+        }
+        info.flags = (await this.readFlags()).filter(flag => belongsTo(flag.addr, selected.fd));
+        const functions = await this.readFunctions(info, afl.filter(fn => belongsTo(fn.addr, selected.fd)));
+        if (cities.length > 1 && (functions.seek === null || !belongsTo(functions.seek, selected.fd))) {
+          functions.seek = info.entries.find(entry => belongsTo(entry.vaddr, selected.fd))?.vaddr
+            ?? functions.functions.find(fn => !fn.imp)?.addr ?? null;
+          if (functions.seek !== null) await this.transport.cmd(`s ${functions.seek}`);
+        }
+        this.citySnapshots.set(selected.key, { info, functions, revision: this.cityRevision });
+        return result(info, functions, afl);
+      } catch (error) {
+        const restore = raised ?? previous;
+        if (switching && restore?.bfid !== undefined) {
+          await this.transport.cmd(`op ${restore.fd}`).catch(() => {});
+          if (Number.isSafeInteger(oldSeek)) await this.transport.cmd(`s ${oldSeek}`).catch(() => {});
+        }
+        throw error;
+      }
     });
   }
   query<T = unknown>(cmd: string): Promise<T | null> { return this.transaction(() => this.json<T>(cmd)); }
@@ -90,15 +239,19 @@ export class CommandSession implements R2Client {
   pdc(addr: number): Promise<string> {
     return this.transaction(async () => clipped(await this.transport.cmd(`pdc @ ${Number(addr)}`, 60_000)));
   }
-  cmd(cmd: string, cols = 120): Promise<OutMsg> {
+  cmd(cmd: string, cols?: number): Promise<OutMsg> {
     return this.transaction(async () => {
       const c = cmd.replace(/[\r\n]+/g, ' ').trim();
       const visual = /^V?V$/.test(c);
       if (/^(q|V|!|=!|#!)/.test(c) && !visual)
         return { t: 'out', id: 0, text: `[r3] '${c.split(' ')[0]}' is disabled in the 3D shell\n`, seek: null, err: true };
       let text: string;
-      await this.transport.cmd(`e scr.color=3;e scr.cols=${Math.max(40, Math.min(300, cols | 0))}`);
-      try { text = visual ? '' : await this.transport.cmd(c, 60_000); }
+      await this.transport.cmd(`e scr.color=3;e scr.cols=${Math.max(40, Math.min(300, (cols ?? 120) | 0))}`);
+      try {
+        // Shell submissions can edit analysis and flags. Internal seeks and polling keep the snapshots hot.
+        if (cols !== undefined && !visual) this.cityRevision++;
+        text = visual ? '' : await this.transport.cmd(c, 60_000);
+      }
       finally { await this.transport.cmd('e scr.color=0'); }
       const seek = parseInt((await this.transport.cmd('s')).trim(), 16);
       return { t: 'out', id: 0, text: clipped(text), seek: Number.isFinite(seek) ? seek : null };

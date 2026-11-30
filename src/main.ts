@@ -23,13 +23,13 @@ import { Minimap } from './ui/minimap';
 import { RoomMapSidebar } from './ui/roommap';
 import { corners, esc, h } from './ui/dom';
 import { R2Socket, r2Status } from './net/socket';
-import type { R2Client } from './net/client';
+import type { CityIdentity, CitySelection, R2Client } from './net/client';
 import { nativeConfig, nativeRequest, createNativeClient } from './net/native';
 import { audio } from './audio/audio';
 import { Model } from './model';
 import { NavHistory, type NavEntry } from './nav';
 import { XRMode } from './xr/xr';
-import { hex, type InfoMsg } from './types';
+import { hex, type FunctionsMsg, type InfoMsg } from './types';
 
 const R2_COMMANDS = ['afl', 'aflj', 'afi', 'pdf', 'pd', 'px', 'pxw', 'pxq', 's', 'iz', 'izz', 'ii', 'iS', 'is', 'ie', 'iI', 'i', 'p=e', 'axt', 'axf', 'agf', 'agc', 'VV', 'iE', 'il', 'ir', '?v', 'f', 'fs', 'afn', 'afv', 'pds', 'pdc', 'ps', 'iZ'];
 
@@ -49,7 +49,7 @@ const HELP = `
   \x1b[36maxt\x1b[0m, \x1b[36maxf\x1b[0m         focus callers/callees + Inspector xrefs
   \x1b[36mafl\x1b[0m              radar sweep across every function tower
   \x1b[36miz\x1b[0m / \x1b[36mii\x1b[0m / \x1b[36miS\x1b[0m     strings / import relays / entropy halo
-\x1b[38;2;107;93;140m  everything else is plain radare2 (sandboxed: no ! or file access)\x1b[0m
+\x1b[38;2;107;93;140m  commands run in the current radare2 session\x1b[0m
 `;
 
 const KEYS_HELP: [string, string][] = [
@@ -63,7 +63,8 @@ const KEYS_HELP: [string, string][] = [
   ['F', 'toggle drone flight (WASD, Q/E, Shift boost, wheel speed, RMB or lock to look)'],
   ['G', 'walk the city from the selected tower · WASD · Shift sprint · Space jump'],
   ['E / ← →', 'walk through, or choose an exit and press E to travel'],
-  ['Tab / Space', 'cycle glowing calls / teleport to the selected or aimed call, or jump'],
+  ['Tab / ⇧ Tab', 'city: refresh open binaries and switch cities'],
+  ['Tab / Space', 'room: cycle glowing calls / teleport to the selected or aimed call, or jump'],
   ['M / Backspace / X', 'building map / previous room / exit to street'],
   ['I', 'toggle the Inspector (disasm · pseudo-C · xrefs · info)'],
   ['Alt ← / Alt →', 'back / forward through your navigation history'],
@@ -95,6 +96,8 @@ class App {
   private walk: number[] = [];
   private predCycle = 0;
   private syncTimer = 0;
+  private cityOrder: { fd: number; path: string }[] = [];
+  private activeCity: CityIdentity | null = null;
   private helpEl: HTMLElement | null = null;
   private version = '';
   private home?: string;
@@ -235,6 +238,11 @@ class App {
       previewTower: (tower) => this.previewTower(tower),
       previewStrings: (tower) => this.previewStrings(tower),
       roomExit: (exit) => this.takeRoomExit(exit),
+      enterCity: city => {
+        if (!this.ready || this.busy || this.shell.isOpen) return false;
+        void this.exclusive(() => this.rotateCity(city));
+        return true;
+      },
       walkHint: (tower, exit) => {
         if (!this.busy || this.world.inCorridor) this.walkHint(tower, exit);
       },
@@ -264,11 +272,10 @@ class App {
     this.mountHud();
     this.ready = false;
     this.clippy.connect(null);
-    this.roomTrail = [];
-    this.plans.clear();
-    this.pendingRoomPlans.clear();
-    this.roomSummaries.clear();
-    this.entranceStrings.clear();
+    this.resetCityNavigation();
+    this.activeCity = null;
+    this.cityOrder = [];
+    this.world.clearNearbyCities();
     this.world.clearRoom();
     this.world.stopWalking();
     this.hud.setWalkHint('');
@@ -276,13 +283,7 @@ class App {
     if (this.world.view !== 'city') await this.world.backToCity();
     this.sock?.close();
     this.info = null;
-    this.seek = null;
-    this.walk = [];
-    this.nav = new NavHistory();
-    this.nav.onChange = () => this.renderCrumbs();
     this.model = null;
-    this.sel = null;
-    this.inspector.toggle(false, false);
     let sock: R2Client;
     const native = nativeConfig();
     try {
@@ -312,26 +313,15 @@ class App {
         this.hud.clearLog(2500);
       }
     };
-    sock.on.info = (m) => {
-      this.info = m;
-      this.hud.setInfo(m);
-      this.world.loadInfo(m);
-      document.title = `r3 // ${m.path.split('/').pop()}`;
-    };
+    sock.on.info = (m) => this.showCityInfo(m);
     sock.on.functions = (m) => {
       if (!this.info) return;
-      this.model = new Model(this.info, m);
-      this.world.engine.controls.autoRotate = false;
-      this.world.loadModel(this.model);
-      this.minimap.rebuild();
-      audio.setMood('city');
-      this.hud.setStats({ functions: m.functions.filter((f) => !f.imp).length, 'call sites': m.calls.length, 'string refs': m.strRefs.length });
-      this.hud.setView('CITY // ADDRESS SPACE');
+      this.showCity(m);
       this.hud.caption('// ONLINE', `${m.functions.length} functions · ${m.calls.length} call sites · G to walk the city`);
-      this.ready = true;
-      if (m.seek !== null) this.setSeekUi(m.seek);
-      this.nav.push({ view: 'city', fi: null, addr: null });
-      if (this.sock === sock) this.clippy.connect(sock, native?.mode === 'wasm');
+      if (this.sock === sock) {
+        void this.discoverCities(sock);
+        this.clippy.connect(sock, native?.mode === 'wasm');
+      }
     };
     sock.on.error = (msg) => {
       audio.error();
@@ -357,6 +347,110 @@ class App {
       await sock.open(path, native?.analysis);
     } catch (e) {
       sock.on.error?.((e as Error).message);
+    }
+  }
+
+  private resetCityNavigation() {
+    clearTimeout(this.syncTimer);
+    this.roomTrail = [];
+    this.plans.clear();
+    this.pendingRoomPlans.clear();
+    this.roomSummaries.clear();
+    this.entranceStrings.clear();
+    this.seek = null;
+    this.walk = [];
+    this.sel = null;
+    this.nav = new NavHistory();
+    this.nav.onChange = () => this.renderCrumbs();
+    this.inspector.reset();
+    this.hud.setDepth(null);
+  }
+
+  private showCityInfo(info: InfoMsg, animate = true) {
+    this.info = info;
+    this.hud.setInfo(info, animate);
+    this.world.loadInfo(info, animate);
+    document.title = `r3 // ${info.path.split('/').pop()}`;
+  }
+
+  private showCity(m: FunctionsMsg, animate = true, keepWalking = false) {
+    if (!this.info) return;
+    this.model = new Model(this.info, m);
+    this.world.engine.controls.autoRotate = false;
+    this.world.loadModel(this.model, animate, keepWalking);
+    this.minimap.rebuild();
+    audio.setMood('city');
+    this.hud.setStats({ functions: m.functions.filter((f) => !f.imp).length, 'call sites': m.calls.length, 'string refs': m.strRefs.length });
+    this.hud.setView('CITY // ADDRESS SPACE', animate ? 400 : 0);
+    this.ready = true;
+    if (m.seek !== null) this.setSeekUi(m.seek);
+    else this.hud.setSeek(null);
+    this.nav.push({ view: 'city', fi: null, addr: null });
+  }
+
+  private currentCity(): CityIdentity | null {
+    const info = this.info;
+    return this.activeCity ?? (info && { path: info.info?.core?.file ?? info.path, fd: info.info?.core?.fd });
+  }
+
+  private async discoverCities(sock: R2Client) {
+    const current = this.currentCity();
+    if (!current) return;
+    try {
+      const cities = await sock.listCities();
+      if (this.sock !== sock || !this.ready || this.busy || this.world.view !== 'city') return;
+      const active = cities.find(city => city.fd === current.fd && city.path === current.path)
+        ?? cities.find(city => city.path === current.path);
+      const firstNeighbors = this.cityOrder.length <= 1 && cities.length > 1;
+      this.cityOrder = cities.map(({ fd, path }) => ({ fd, path }));
+      if (active) {
+        this.activeCity = { fd: active.fd, path: active.path };
+        this.world.showNearbyCities(cities.filter(city => city !== active), active.fd, {
+          focus: firstNeighbors && this.world.rig.mode === 'orbit',
+        });
+      }
+    } catch { /* Tab can retry discovery. */ }
+  }
+
+  private async rotateCity(selection: CitySelection) {
+    const sock = this.sock;
+    const current = this.currentCity();
+    if (!sock || !current) return;
+    const w = this.world;
+    const crossing = typeof selection === 'object';
+    const walking = w.rig.mode === 'walk';
+    const index = this.cityOrder.findIndex(city => city.fd === current.fd && city.path === current.path);
+    const preview = crossing ? selection : index >= 0 && this.cityOrder.length > 1
+      ? this.cityOrder[(index + selection + this.cityOrder.length) % this.cityOrder.length] : null;
+    clearTimeout(this.syncTimer);
+    this.ready = false;
+    if (walking) w.rig.walkBlocked = true;
+    const status = crossing ? 'ENTERING BINARY' : preview ? 'SWITCHING CITY' : 'REFRESHING CITIES';
+    this.hud.setView(status, 0);
+    if (preview) {
+      this.hud.caption(status, preview.path.split('/').at(-1), 0);
+      w.highlightDistrict(preview.fd);
+    }
+    try {
+      const result = await sock.refreshCities(selection, current);
+      if (this.sock !== sock) return;
+      const active = { fd: result.fd, path: result.info.path };
+      this.activeCity = active;
+      this.cityOrder = [active, ...result.neighbors.map(({ fd, path }) => ({ fd, path }))].sort((a, b) => a.fd - b.fd);
+      this.resetCityNavigation();
+      this.hud.setWalkHint('');
+      this.showCityInfo(result.info, false);
+      this.showCity(result.functions, false, walking);
+      w.showNearbyCities(result.neighbors, result.fd, { crossing, focus: result.fd !== result.previousFd });
+      this.hud.caption(crossing ? 'ENTERING BINARY' : '// CITY', result.info.path.split('/').at(-1), 0);
+    } catch (error) {
+      if (this.sock !== sock) return;
+      this.ready = true;
+      w.highlightDistrict();
+      this.hud.setView('CITY // ADDRESS SPACE', 0);
+      this.hud.caption('CITY REFRESH FAILED', (error as Error).message);
+    } finally {
+      if (walking && this.sock === sock) w.rig.walkBlocked = false;
     }
   }
 
@@ -1102,6 +1196,7 @@ class App {
     }
     for (const sec of this.info?.sections ?? []) if (sec.name) items.push({ kind: 'sec', label: sec.name, detail: `${hex(sec.vaddr)} · ${sec.perm} · ${sec.size}B`, run: () => this.goto(sec.vaddr) });
     for (const s of this.info?.symbols ?? []) if (s.name && s.vaddr) items.push({ kind: 'sym', label: s.name, detail: hex(s.vaddr), run: () => this.goto(s.vaddr) });
+    for (const flag of this.info?.flags ?? []) items.push({ kind: 'flag', label: flag.name, detail: hex(flag.addr), run: () => this.goto(flag.addr) });
     return items;
   }
 
@@ -1147,6 +1242,10 @@ class App {
     if (r.err) audio.error();
     else void this.clippy.commandReply(client, cmd, r.text);
     const head = cmd.split(/[\s@~;]/)[0];
+    if (w.view === 'city' && /^o(?:\+{0,2}\s+\S|-(?!\?))/.test(cmd)) {
+      void this.discoverCities(client);
+      return;
+    }
     const at = cmd.match(/@\s*(\S+)/);
     const target = at ? await this.resolve(at[1]) : (r.seek ?? this.seek);
     const fi = target !== null ? this.model.fnAt(target) : -1;
@@ -1317,11 +1416,17 @@ class App {
       }
       return;
     }
-    const t = e.target as HTMLElement;
-    if (!this.ready || (e.key === 'Escape' && e.repeat)) return;
+    const t = e.target;
     const k = e.key;
-    const editingText = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable;
+    const editingText = t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
     if (editingText && (k !== '!' || !this.clippy.handlesKey(e))) return;
+    if (k === 'Tab' && this.model && this.world.view === 'city' && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        !this.clippy.handlesKey(e) && !(t instanceof Element && t.closest('button, a, select'))) {
+      e.preventDefault();
+      if (this.ready && !e.repeat) void this.exclusive(() => this.rotateCity(e.shiftKey ? -1 : 1));
+      return;
+    }
+    if (!this.ready || (k === 'Escape' && e.repeat)) return;
     if (k === ':' || k === '`' || k === '~' || k === 'º') {
       e.preventDefault();
       if (!e.repeat) this.shell.toggle(true);
