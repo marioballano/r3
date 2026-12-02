@@ -6,8 +6,10 @@ import type { Shell } from './terminal';
 
 const FORTUNE_INTERVAL = 24_000;
 const REPLY_INTERVAL = 1_000;
-const R2AI_PROMPT = /^r2ai\s+[^\s-]/;
-const R2AI_FINAL = /^r2ai(?:-sqq|\s+-sqq)(?:\s|$)/;
+const R2AI_PROMPT = /^r2ai\s+(?:-a\s+)?[^\s-]/;
+const QUEUED = /^\[async\]\s+task\s+\d+\s+queued\b/i;
+const TASK_LIST = 'r2ai -sj @e:r2ai.async.purge=false,r2ai.auto.yolo=false,scr.color=0';
+const AI_UNAVAILABLE = 'Ask Clippy needs a native radare2 session with r2ai loaded.';
 const READ_GRACE = 10_000;
 const BUBBLE_FADE = 450;
 const REPLY_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Enter', ' ', 'Tab']);
@@ -20,9 +22,9 @@ const FORTUNES = [
   'Sometimes the smallest function leaves the biggest trail.',
 ];
 
-type Source = 'fortune' | 'quiet' | 'json';
-type Task = { id: number; state: string; output?: string; error?: string };
-type Session = { client: R2Client; source: Promise<Source>; polling: boolean; seen: Set<number>; nextFortuneAt: number };
+type Source = 'fortune' | 'sync' | 'async';
+type Task = { id: number; state: string; response?: string; output?: string; error?: string };
+type Session = { client: R2Client; source: Promise<Source>; polling: boolean; seen: Set<number>; working: boolean; nextFortuneAt: number };
 type Reply = { text: string; scrollTop: number; shown: boolean };
 type PromptContext = { view: string; functionName?: string; basicBlockAddress?: string };
 type Recognition = {
@@ -71,20 +73,15 @@ function englishVoice(voices: SpeechSynthesisVoice[]) {
   return best;
 }
 
+async function listTasks(client: R2Client) {
+  const result = await client.query<{ tasks: Task[] }>(TASK_LIST).catch(() => null);
+  return Array.isArray(result?.tasks) ? result.tasks : null;
+}
+
 async function detect(client: R2Client): Promise<Source> {
-  try {
-    const plugins = await client.cmd('Lc~r2ai');
-    if (!/^\s*r2ai(?=\s|$)/m.test(plain(plugins.text))) return 'fortune';
-  } catch {
-    return 'fortune';
-  }
-  try {
-    const help = plain((await client.cmd('r2ai-s?')).text);
-    if (!/\s-sqq?(?=\s|$)/.test(help) && /\s-sj(?=\s|$)/.test(help)) return 'json';
-  } catch {
-    // Try quiet polling on builds without async help.
-  }
-  return 'quiet';
+  const plugins = await client.cmd('Lc~^r2ai').catch(() => null);
+  if (!/^r2ai(?:\s|$)/.test(plain(plugins?.text ?? ''))) return 'fortune';
+  return await listTasks(client) ? 'async' : 'sync';
 }
 
 export class Clippy {
@@ -214,10 +211,11 @@ export class Clippy {
   }
 
   connect(client: R2Client | null, wasm = false) {
+    if (client && this.session?.client === client) return;
     this.askButton.hidden = true;
     this.sending = null;
     this.closePrompt();
-    const session = this.session = client ? { client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), nextFortuneAt: 0 } : null;
+    const session = this.session = client ? { client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), working: false, nextFortuneAt: 0 } : null;
     void session?.source.then((source) => {
       if (this.session === session) this.askButton.hidden = source === 'fortune';
     });
@@ -266,7 +264,7 @@ export class Clippy {
   }
 
   togglePrompt() {
-    if (this.promptForm.hidden) this.ask();
+    if (this.promptForm.hidden) void this.ask();
     else this.closePrompt();
   }
 
@@ -287,9 +285,13 @@ export class Clippy {
     this.updatePrompt();
   }
 
-  private ask() {
-    if (this.askButton.hidden || this.sending || this.engine.presenting) return;
+  private async ask() {
+    const session = this.session;
+    if (!session || this.sending || this.engine.presenting) return;
+    const source = await session.source;
+    if (this.session !== session || this.engine.presenting || !this.promptForm.hidden) return;
     if (!this.summoned) this.toggle();
+    if (source === 'fortune') return this.fortune(AI_UNAVAILABLE);
     if (document.pointerLockElement) document.exitPointerLock();
     this.promptForm.hidden = false;
     this.askButton.setAttribute('aria-expanded', 'true');
@@ -388,18 +390,21 @@ export class Clippy {
     this.promptStatus.textContent = 'Sending to r2ai…';
     this.updatePrompt();
     try {
-      const command = `r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON(this.promptContext(), prompt)}`;
-      const result = await session.client.cmd(command, this.shell.cols);
+      const source = await session.source;
+      const settings = source === 'async'
+        ? 'r2ai.async=true,r2ai.auto.query=false,r2ai.async.r2cmd=false,r2ai.async.tools=[]'
+        : 'r2ai.auto.query=false';
+      const command = `r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON(this.promptContext(), prompt)} @e:${settings}`;
+      const result = await session.client.cmd(command);
       if (this.session !== session) return;
-      if (result.err || !plain(result.text)) throw new Error('No response from r2ai');
-      await this.commandReply(session.client, command, result.text);
-      if (this.session !== session) return;
-      session.nextFortuneAt = Math.max(session.nextFortuneAt, performance.now() + FORTUNE_INTERVAL);
+      const reply = plain(result.text);
+      if (result.err || !reply) throw new Error('r2ai returned no reply.');
+      this.acceptReply(session, reply);
       this.sending = null;
       this.closePrompt();
       this.schedule(0);
-    } catch {
-      if (this.session === session) this.promptStatus.textContent = 'Could not send the prompt to r2ai. Try again.';
+    } catch (error) {
+      if (this.session === session) this.promptStatus.textContent = (error as Error).message;
     } finally {
       if (this.sending === session) {
         this.sending = null;
@@ -408,13 +413,22 @@ export class Clippy {
     }
   }
 
-  /** Mirror synchronous answers and final replies collected manually in the shell. */
+  /** Mirror synchronous answers and track queued questions from the shell. */
   async commandReply(client: R2Client, command: string, output: string) {
     const session = this.session;
-    if (!session || session.client !== client || !(R2AI_PROMPT.test(command) || R2AI_FINAL.test(command))) return;
+    if (!session || session.client !== client || !R2AI_PROMPT.test(command)) return;
+    const source = await session.source;
+    if (this.session !== session) return;
     const reply = plain(output);
-    if (!reply || /^\[async\]\s+task\s+\d+\s+queued\b/i.test(reply)) return;
-    if (await session.source !== 'fortune' && this.session === session) this.addReplies([reply]);
+    if (source === 'fortune') this.shell.println(`[r3] ${AI_UNAVAILABLE}`);
+    else if (reply) this.acceptReply(session, reply);
+    else this.shell.println('[r3] r2ai returned no reply.');
+  }
+
+  private acceptReply(session: Session, reply: string) {
+    session.nextFortuneAt = performance.now() + FORTUNE_INTERVAL;
+    if (QUEUED.test(reply)) session.working = true;
+    else this.addReplies([reply]);
   }
 
   private schedule(delay: number) {
@@ -426,10 +440,10 @@ export class Clippy {
 
   private async poll(session: Session) {
     session.polling = true;
-    const source = await session.source;
     try {
+      const source = await session.source;
       if (this.session !== session || !this.summoned || this.engine.presenting) return;
-      if (source !== 'fortune') await this.pollReplies(session, source);
+      if (source === 'async') await this.pollReplies(session);
       if (performance.now() >= session.nextFortuneAt && this.idleForFortune(session)) await this.pollFortune(session);
     } finally {
       session.polling = false;
@@ -437,25 +451,30 @@ export class Clippy {
     }
   }
 
-  private async pollReplies(session: Session, source: 'quiet' | 'json') {
-    // Consume final replies once. JSON fallback retains tasks and deduplicates by ID.
-    const query = source === 'quiet'
-      ? 'r2ai-sqq @e:r2ai.async.purge=true,scr.color=0'
-      : 'r2ai-sj @e:r2ai.async.purge=false,scr.color=0';
-    try {
-      const result = await session.client.cmd(query);
-      if (this.session !== session || result.err) return;
-      const text = plain(result.text);
-      if (!text) return;
-      this.addReplies(source === 'quiet' ? [text] : this.readTasks(session, text));
-    } catch {
-      // A transient error should leave the next poll scheduled.
+  private async pollReplies(session: Session) {
+    const tasks = await listTasks(session.client);
+    if (this.session !== session || !tasks) return;
+    const seen = new Set<number>();
+    const replies: string[] = [];
+    session.working = false;
+    for (const task of tasks) {
+      if (!Number.isInteger(task?.id)) continue;
+      if (task.state !== 'complete' && task.state !== 'error') {
+        session.working ||= task.state !== 'cancelled';
+        continue;
+      }
+      seen.add(task.id);
+      if (session.seen.has(task.id)) continue;
+      replies.push(plain(task.error || task.response || task.output || '') || 'r2ai returned no reply.');
     }
+    session.seen = seen;
+    if (session.working && !replies.length) this.model?.react('thinking', REPLY_INTERVAL / 1000);
+    this.addReplies(replies);
   }
 
   private idleForFortune(session: Session) {
     return this.session === session && this.summoned && !this.shell.isOpen && this.promptForm.hidden && !this.engine.presenting
-      && this.nextUnshown >= this.replies.length && !this.utterance && performance.now() >= this.expires;
+      && !session.working && !this.sending && this.nextUnshown >= this.replies.length && !this.utterance && performance.now() >= this.expires;
   }
 
   private async pollFortune(session: Session) {
@@ -468,29 +487,6 @@ export class Clippy {
       // Use a built-in fortune if the backend cannot supply one.
     }
     if (this.idleForFortune(session)) this.fortune(text);
-  }
-
-  private readTasks(session: Session, text: string) {
-    if (!text) return [];
-    const tasks = (JSON.parse(text) as { tasks?: Task[] } | null)?.tasks;
-    if (!Array.isArray(tasks)) return [];
-    const seen = new Set<number>();
-    const replies: string[] = [];
-    let working = false;
-    for (const task of tasks) {
-      if (!Number.isInteger(task?.id)) continue;
-      if (task.state === 'pending' || task.state === 'running') working = true;
-      if (task.state !== 'complete' && task.state !== 'error') continue;
-      seen.add(task.id);
-      if (session.seen.has(task.id)) continue;
-      const message = task.error || task.output;
-      if (typeof message !== 'string') continue;
-      const reply = plain(message);
-      if (reply) replies.push(reply);
-    }
-    session.seen = seen;
-    if (working && !replies.length) this.model?.react('thinking', REPLY_INTERVAL / 1000);
-    return replies;
   }
 
   private fortune(text: string) {
@@ -638,7 +634,7 @@ export class Clippy {
       this.speak(this.replies[this.replyIndex].text);
     }
     const timeLeft = this.expires - now;
-    const show = available && timeLeft > 0 && this.text.hasChildNodes();
+    const show = available && timeLeft > 0 && this.text.hasChildNodes() && (this.showingReply || !this.session?.working);
     if (!show) {
       if (!this.el.hidden) this.hideBubble();
       return;

@@ -232,7 +232,13 @@ private final class StartupScriptPicker: NSView {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var windows: [BrowserWindow] = []
-    private var preferredBackend = "wasm"
+    private var preferredBackend = UserDefaults.standard.string(forKey: "localBackend") == "pipe" ? "pipe" : "wasm" {
+        didSet {
+            if preferredBackend != "http" {
+                UserDefaults.standard.set(preferredBackend, forKey: "localBackend")
+            }
+        }
+    }
     private let root: URL?
     init(root: URL? = nil) { self.root = root; super.init() }
 
