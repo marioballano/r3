@@ -12,16 +12,20 @@ assert.equal(measureEntropy(new Uint8Array([0, 1, 2, 3]), 1).entropy[0].value, 2
 assert.equal(measureEntropy(new Uint8Array([1])).entropy[0].value, 0);
 const wasm = await readFile('app/mac/build/wasm/radare2.wasm');
 const binary = await readFile('/bin/ls');
-const core = await WasmCore.create(wasm, new Uint8Array(binary));
+const script = new TextEncoder().encode('f r3_script_first @ 0x1234\nf r3_script_second @ r3_script_first+4\n');
+const core = await WasmCore.create(wasm, new Uint8Array(binary), script);
 let info: InfoMsg | undefined;
 let graph: FunctionsMsg | undefined;
 const session = new CommandSession({ cmd: async c => core.cmd(c), close: () => core.close() },
-  { path: '/bin/ls', size: binary.length, hash: 'test', entropy: measureEntropy(binary) });
+  { path: '/bin/ls', size: binary.length, hash: 'test', entropy: measureEntropy(binary) },
+  ['. /startup.r2', 'f r3_inline @ r3_script_second+4; s r3_inline']);
 session.on.info = m => { info = m; };
 session.on.functions = m => { graph = m; };
 try {
   await session.open('/bin/ls', 'aaa');
   assert.equal(info?.size, binary.length);
+  assert.ok(info?.flags?.some(f => f.name === 'r3_script_first' && f.addr === 0x1234));
+  assert.ok(info?.flags?.some(f => f.name === 'r3_inline' && f.addr === 0x123c));
   assert.ok(info?.sections.length);
   assert.ok(info?.entropy?.entropy.some(e => e.value > 0), 'real physical file entropy');
   assert.equal(info?.entropy?.address, 0);
@@ -58,6 +62,6 @@ try {
   try { assert.equal(other.cmd('p8 2').trim(), '90c3'); }
   finally { other.close(); }
   assert.equal((await session.cmd('s')).seek, fn.addr, 'a second core must not affect the first');
-  console.log(`PASS: WASM headers, ${graph.functions.length} functions, ${graph.calls.length} calls, CFG, inspect, pdc, pdsb, pdsf, seek, command serialization, isolated cores`);
+  console.log(`PASS: WASM startup script and commands, headers, ${graph.functions.length} functions, ${graph.calls.length} calls, CFG, inspect, pdc, pdsb, pdsf, seek, command serialization, isolated cores`);
 } finally { session.close(); }
 await assert.rejects(session.query('ij'), /closed/);

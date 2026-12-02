@@ -9,14 +9,16 @@ type API = WebAssembly.Exports & {
   r_core_free(core: number): void;
 };
 
-/** A WASI reactor with an in-memory filesystem containing only the selected binary. */
+/** A WASI reactor with an in-memory filesystem for the selected binary and startup script. */
 export class WasmCore {
   private constructor(private api: API, private core: number) {}
-  static async create(wasm: BufferSource, bytes: Uint8Array): Promise<WasmCore> {
+  static async create(wasm: BufferSource, bytes: Uint8Array, script?: Uint8Array): Promise<WasmCore> {
+    const files = new Map([['binary', new File(bytes, { readonly: true })]]);
+    if (script) files.set('startup.r2', new File(script, { readonly: true }));
     const wasi = new WASI([], ['HOME=/', 'PWD=/', 'R2_NOPLUGINS=1'], [
       new OpenFile(new File([])), ConsoleStdout.lineBuffered(s => console.debug(s)),
       ConsoleStdout.lineBuffered(s => console.debug(s)),
-      new PreopenDirectory('/', new Map([['binary', new File(bytes, { readonly: true })]])),
+      new PreopenDirectory('/', files),
     ], { debug: false });
     const { instance } = await WebAssembly.instantiate(wasm, { wasi_snapshot_preview1: wasi.wasiImport });
     const api = instance.exports as API;

@@ -5,13 +5,19 @@ import WebKit
 final class BundleAssets: NSObject, WKURLSchemeHandler {
     let root: URL
     let input: URL?
-    init(root: URL, input: URL?) { self.root = root.standardizedFileURL; self.input = input }
+    let startupScript: URL?
+    init(root: URL, input: URL?, startupScript: URL?) {
+        self.root = root.standardizedFileURL
+        self.input = input
+        self.startupScript = startupScript
+    }
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, url.scheme == "r3", url.host == "app" else {
             task.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorBadURL)); return
         }
         let file: URL
         if url.path == "/input", let input = input { file = input }
+        else if url.path == "/startup.r2", let startupScript = startupScript { file = startupScript }
         else {
             file = root.appendingPathComponent(url.path == "/" ? "index.html" : String(url.path.dropFirst())).standardizedFileURL
             guard file.path.hasPrefix(root.path + "/"), !url.path.contains("..") else {
@@ -38,11 +44,15 @@ struct LaunchTarget {
     var endpoint: URL? = nil
     var analysis = "auto"
     var backend = "wasm"
+    var startupScript: URL? = nil
+    var startupCommands = ""
     var config: [String: Any] {
         var values: [String: Any] = ["mode": endpoint == nil ? backend : "http", "analysis": analysis]
         if let file = file {
             values["path"] = file.path
             values["size"] = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if let script = startupScript { values["startupScript"] = script.path }
+            if !startupCommands.isEmpty { values["startupCommands"] = startupCommands }
         }
         if let endpoint = endpoint { values["endpoint"] = endpoint.absoluteString }
         return values

@@ -21,7 +21,7 @@ export class CommandSession implements R2Client {
   private initialCity: CitySnapshot | null = null;
   private cityRevision = 0;
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private transport: CommandTransport, private target: Target) {}
+  constructor(private transport: CommandTransport, private target: Target, private startupCommands: string[] = []) {}
 
   private transaction<T>(fn: () => Promise<T>): Promise<T> {
     const result = this.queue.then(() => {
@@ -127,6 +127,10 @@ export class CommandSession implements R2Client {
     };
     await this.transaction(async () => {
       await this.transport.cmd('e scr.color=0;e scr.interactive=false;e scr.utf8=true;e scr.prompt=false;e bin.aslr=true');
+      if (this.startupCommands.length) {
+        status('running startup commands', 0.04);
+        for (const command of this.startupCommands) await this.transport.cmd(command, 10 * 60_000);
+      }
       const info = await this.readInfo(this.target, status);
       this.originalPath = info.info?.core?.file ?? this.target.path;
       info.flags = await this.readFlags();

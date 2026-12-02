@@ -1,6 +1,7 @@
 import Cocoa
 import WebKit
 import CryptoKit
+import UniformTypeIdentifiers
 
 final class FileDropWebView: WKWebView {
     var onFileDrop: ((URL) -> Void)?
@@ -55,7 +56,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
         }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        configuration.setURLSchemeHandler(BundleAssets(root: resources, input: target.file), forURLScheme: "r3")
+        let bundledScript = target.backend == "wasm" ? target.startupScript : nil
+        configuration.setURLSchemeHandler(BundleAssets(root: resources, input: target.file, startupScript: bundledScript), forURLScheme: "r3")
         let json = String(data: try JSONSerialization.data(withJSONObject: target.config), encoding: .utf8)!
         configuration.userContentController.addUserScript(WKUserScript(source: "window.__R3_NATIVE__=\(json);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         configuration.mediaTypesRequiringUserActionForPlayback = []
@@ -132,7 +134,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
                 replyHandler(nil, "No local r2pipe session configured"); return
             }
             do {
-                if pipe == nil { pipe = try PipeBackend(file: file) }
+                if pipe == nil {
+                    if let script = target.startupScript { try FileHandle(forReadingFrom: script).close() }
+                    pipe = try PipeBackend(file: file)
+                }
                 pipe!.command(command, timeout: min(600, max(1, (body["timeoutMs"] as? Double ?? 60000) / 1000)), completion: replyHandler)
             } catch { replyHandler(nil, error.localizedDescription) }
         case "connect":
@@ -176,6 +181,53 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
         default: replyHandler(nil, "Unknown native action")
         }
     }
+}
+
+private final class StartupScriptPicker: NSView {
+    private let binary: URL
+    private let path = NSTextField(labelWithString: "")
+    private lazy var clear = NSButton(title: "Clear", target: self, action: #selector(clearScript))
+    private(set) var script: URL? {
+        didSet { updateSelection() }
+    }
+
+    init(binary: URL, frame: NSRect) {
+        self.binary = binary
+        let candidates = [binary.appendingPathExtension("r2"), binary.deletingPathExtension().appendingPathExtension("r2")]
+        script = candidates.first {
+            $0 != binary && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        super.init(frame: frame)
+
+        path.lineBreakMode = .byTruncatingMiddle
+        path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        path.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let choose = NSButton(title: "Choose…", target: self, action: #selector(chooseScript))
+        let row = NSStackView(views: [path, choose, clear])
+        row.frame = bounds
+        row.spacing = 8
+        row.autoresizingMask = [.width, .height]
+        addSubview(row)
+        updateSelection()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func updateSelection() {
+        path.stringValue = script?.path ?? "No script selected"
+        path.textColor = script == nil ? .secondaryLabelColor : .labelColor
+        path.toolTip = script?.path
+        clear.isEnabled = script != nil
+    }
+
+    @objc private func chooseScript() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a startup script"
+        panel.allowedContentTypes = [UTType(filenameExtension: "r2") ?? .data]
+        panel.directoryURL = (script ?? binary).deletingLastPathComponent()
+        if panel.runModal() == .OK { script = panel.url }
+    }
+
+    @objc private func clearScript() { script = nil }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
@@ -235,8 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    @objc func newWindow(_ sender: Any?) { open(nil) }
-    @objc func newTab(_ sender: Any?) { open(nil, inTabOf: selected?.window) }
+    @objc func newWindow(_ sender: Any?) { openTarget(LaunchTarget(backend: preferredBackend)) }
+    @objc func newTab(_ sender: Any?) { openTarget(LaunchTarget(backend: preferredBackend), inTabOf: selected?.window) }
     @objc func closeTab(_ sender: Any?) { selected?.window?.performClose(sender) }
     @objc func selectBackend(_ sender: NSMenuItem) {
         if let mode = sender.representedObject as? String { chooseBackend(mode) }
@@ -285,19 +337,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         let alert = NSAlert()
         alert.messageText = "Open \(url.lastPathComponent)"
-        alert.informativeText = "Choose the analysis engine and depth for this file."
-        let options = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 64))
-        let backend = NSPopUpButton(frame: NSRect(x: 0, y: 36, width: 400, height: 28))
+        alert.informativeText = "The startup script and commands run before analysis."
+        let width: CGFloat = 400
+        let options = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 174))
+        let backend = NSPopUpButton(frame: NSRect(x: 0, y: 146, width: width, height: 28))
         backend.addItems(withTitles: ["WebAssembly (bundled)", "r2pipe (spawn local r2)"])
         backend.selectItem(at: preferredBackend == "pipe" ? 1 : 0)
-        let analysis = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 400, height: 28))
+        let analysis = NSPopUpButton(frame: NSRect(x: 0, y: 110, width: width, height: 28))
         analysis.addItems(withTitles: ["Automatic analysis (aaa up to 4 MiB, else aa)", "Open only — no analysis", "Basic analysis — aa", "Deep analysis — aaa"])
-        options.addSubview(backend); options.addSubview(analysis); alert.accessoryView = options
+        let scriptLabel = NSTextField(labelWithString: "Startup script")
+        scriptLabel.frame = NSRect(x: 0, y: 82, width: width, height: 18)
+        let file = url.standardizedFileURL
+        let script = StartupScriptPicker(binary: file, frame: NSRect(x: 0, y: 53, width: width, height: 28))
+        let commandsLabel = NSTextField(labelWithString: "Startup commands")
+        commandsLabel.frame = NSRect(x: 0, y: 29, width: width, height: 18)
+        let commands = NSTextField(frame: NSRect(x: 0, y: 0, width: width, height: 24))
+        commands.placeholderString = "e asm.arch=arm; e asm.bits=32"
+        commands.setAccessibilityLabel(commandsLabel.stringValue)
+        for control in [backend, analysis, scriptLabel, script, commandsLabel, commands] as [NSView] {
+            options.addSubview(control)
+        }
+        alert.accessoryView = options
         alert.addButton(withTitle: "Open"); alert.addButton(withTitle: "Cancel")
         // File selection's sheet has finished before this dialog is shown.
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         preferredBackend = backend.indexOfSelectedItem == 1 ? "pipe" : "wasm"
-        open(url.path, inTabOf: parent, analysis: ["auto", "none", "aa", "aaa"][analysis.indexOfSelectedItem])
+        openTarget(LaunchTarget(file: file, analysis: ["auto", "none", "aa", "aaa"][analysis.indexOfSelectedItem],
+                                backend: preferredBackend, startupScript: script.script, startupCommands: commands.stringValue),
+                   inTabOf: parent)
     }
 
     @objc func connectRemote(_ sender: Any?) {
@@ -335,10 +402,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.tabGroup?.selectedWindow = tabs[sender.tag]
         tabs[sender.tag].makeKeyAndOrderFront(nil)
     }
-    private func open(_ path: String?, inTabOf parent: NSWindow? = nil, analysis: String = "auto") {
-        openTarget(LaunchTarget(file: path.map { URL(fileURLWithPath: $0).standardizedFileURL }, analysis: analysis, backend: preferredBackend), inTabOf: parent)
-    }
-
     private func openTarget(_ target: LaunchTarget, inTabOf parent: NSWindow? = nil) {
         do {
             let previous = selected?.window

@@ -26,7 +26,10 @@ Open a binary with Cmd+O, Finder's Open With, or drag it into a window.
 Cmd+T creates a blank tab where you can choose another backend or binary.
 Dropping a file opens the file picker at its location. The following dialog
 lets you open without analysis, use `aa`, use `aaa`, or select automatically
-(`aaa` up to 4 MiB, otherwise `aa`). Click JACK IN to start the view and audio.
+(`aaa` up to 4 MiB, otherwise `aa`). For `sample.bin`, it preselects a sibling
+`sample.bin.r2` or `sample.r2` in that order. Use **Choose…** to select a
+different script or **Clear** to skip it. On **JACK IN**, r3 runs the selected
+script and then any **Startup commands** you enter before starting analysis.
 Each local tab has its own WebKit content, WASM worker/in-memory filesystem or
 r2pipe process, analysis state and navigation history. Closing or reloading a
 tab discards that session.
