@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { globals } from '../shaders/common';
 import { EYE_HEIGHT, LiftDoors, WALK_RADIUS } from './interior';
 
 export interface PassageEnd {
@@ -9,7 +10,13 @@ export interface PassageEnd {
 
 const HALF_WIDTH = 0.9;
 const HEIGHT = 2.62;
-const RAIL_BRIGHTNESS = 0.78;
+const BEVEL = 0.20;
+const CROSS_SECTION = [
+  [-HALF_WIDTH + BEVEL, 0], [HALF_WIDTH - BEVEL, 0],
+  [HALF_WIDTH, BEVEL], [HALF_WIDTH, HEIGHT - BEVEL],
+  [HALF_WIDTH - BEVEL, HEIGHT], [-HALF_WIDTH + BEVEL, HEIGHT],
+  [-HALF_WIDTH, HEIGHT - BEVEL], [-HALF_WIDTH, BEVEL],
+];
 
 export function isDirectPassage(start: PassageEnd, end: PassageEnd) {
   return start.eye.distanceToSquared(end.eye) < 0.01;
@@ -31,8 +38,8 @@ function passagePath(start: PassageEnd, end: PassageEnd, slide: boolean, reverse
   return { points, length, samplesPerUnit: segments / length };
 }
 
-function passageSides(points: THREE.Vector3[], count = points.length) {
-  return points.slice(0, count).map((point, i) => {
+function passageSides(points: THREE.Vector3[]) {
+  return points.map((point, i) => {
     const tangent = points[Math.min(i + 1, points.length - 1)].clone().sub(points[Math.max(0, i - 1)]).setY(0).normalize();
     const side = new THREE.Vector3(-tangent.z, 0, tangent.x).multiplyScalar(HALF_WIDTH);
     const floor = raise(point, -EYE_HEIGHT);
@@ -53,84 +60,133 @@ function appendRibbon(positions: number[], rows: THREE.Vector3[][]) {
   }
 }
 
-function appendRails(positions: number[], sides: THREE.Vector3[][]) {
-  for (const side of [0, 1]) {
-    for (const height of [0.12, HEIGHT - 0.14]) {
-      appendRibbon(positions, sides.map((pair) => {
-        const inset = pair[side].clone().lerp(pair[1 - side], 0.007);
-        return [raise(inset, height), raise(inset, height + 0.04)];
-      }));
-    }
-  }
-}
-
 function corridorGeometry(positions: number[]) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   return geometry;
 }
 
-function appendShell(positions: number[], colors: number[], sides: THREE.Vector3[][], railColor: THREE.Color) {
-  const tint = (color: THREE.Color) => {
-    while (colors.length < positions.length) colors.push(color.r, color.g, color.b);
+type ShellData = { positions: number[]; colors: number[]; coords: number[] };
+
+function appendShell({ positions, colors, coords }: ShellData, sides: THREE.Vector3[][], color: THREE.Color, preview?: PassageEnd) {
+  const radius = preview?.radius ?? 0;
+  const profile = radius ? Array.from({ length: 24 }, (_, i) => {
+    const theta = i / 24 * Math.PI * 2;
+    return [radius * Math.sin(theta), EYE_HEIGHT - radius * Math.cos(theta)];
+  }) : CROSS_SECTION;
+  const base = radius ? EYE_HEIGHT - radius : 0;
+  const scale = radius ? HEIGHT / (2 * radius) : 1;
+  const sections = sides.map(([left, right]) => profile.map(([across, height]) => {
+    const point = left.clone().lerp(right, (1 + across / HALF_WIDTH) / 2);
+    point.y += height;
+    return point;
+  }));
+  const vertex = (section: THREE.Vector3[], corner: number, along: number) => {
+    const { x, y, z } = section[corner];
+    const [across, height] = profile[corner];
+    positions.push(x, y, z);
+    colors.push(color.r, color.g, color.b);
+    coords.push(across / (radius || HALF_WIDTH), (height - base) * scale, along);
   };
-  appendRibbon(positions, sides);
-  appendRibbon(positions, sides.map(([a, b]) => [raise(a, HEIGHT), raise(b, HEIGHT)]));
-  tint(new THREE.Color(0x202d43));
-  for (const side of [0, 1]) {
-    appendRibbon(positions, sides.map((pair) => [pair[side], raise(pair[side], HEIGHT)]));
+  let distance = 0;
+  for (let i = 1; i < sections.length; i++) {
+    const a = sections[i - 1], b = sections[i];
+    const next = distance + (sides[i - 1][0].distanceTo(sides[i][0]) + sides[i - 1][1].distanceTo(sides[i][1])) / 2;
+    for (let corner = 0; corner < profile.length; corner++) {
+      const other = (corner + 1) % profile.length;
+      vertex(a, corner, distance);
+      vertex(a, other, distance);
+      vertex(b, corner, next);
+      vertex(b, corner, next);
+      vertex(a, other, distance);
+      vertex(b, other, next);
+    }
+    distance = next;
   }
-  tint(new THREE.Color(0x26384e));
-  appendRails(positions, sides);
-  tint(railColor.clone().multiplyScalar(RAIL_BRIGHTNESS));
+  if (preview) {
+    // Close the doorway preview where it fades to darkness.
+    const last = sections.at(-1)!;
+    for (let corner = 1; corner < profile.length - 1; corner++) {
+      vertex(last, 0, distance);
+      vertex(last, corner, distance);
+      vertex(last, corner + 1, distance);
+    }
+  }
+  return distance;
 }
 
-function corridorShell(positions: number[], colors: number[], name: string) {
+function corridorShell({ positions, colors, coords }: ShellData, name: string, preview = false) {
   const geometry = corridorGeometry(positions);
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  geometry.setAttribute('passageCoord', new THREE.Float32BufferAttribute(coords, 3));
+  const material = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const mesh = new THREE.Mesh(geometry, material);
   mesh.name = name;
+  const varyings = `varying vec3 vPassage;
+    ${preview ? 'varying vec3 vDoorBase; varying vec4 vDoorOpening; varying vec3 vCorridorPosition;' : ''}`;
+  material.customProgramCacheKey = () => preview ? 'corridor-preview' : 'corridor';
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uPassageTime = globals.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        ${varyings}
+        attribute vec3 passageCoord;
+        ${preview ? 'attribute vec3 doorBase; attribute vec4 doorOpening;' : ''}`)
+      .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
+        vPassage = passageCoord;
+        ${preview ? `vDoorBase = doorBase;
+          vDoorOpening = doorOpening;
+          vCorridorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;` : ''}`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${varyings}\nuniform float uPassageTime;`)
+      .replace('#include <opaque_fragment>', /* glsl */ `
+        // Paint light on the shell to avoid overlapping geometry and hard rail edges.
+        float rise = vPassage.y;
+        float inset = 1.0 - abs(vPassage.x);
+        float railDist = min(abs(rise - 0.24), abs(rise - ${HEIGHT - 0.24}));
+        float halo = exp(-45.0 * railDist * railDist);
+        float rail = 1.0 - smoothstep(0.009, 0.05 + fwidth(rise), railDist);
+        float wave = pow(0.5 + 0.5 * cos(vPassage.z * 1.65 - uPassageTime * 3.1), 4.0);
+        vec3 light = mix(vColor.rgb, vec3(0.36, 0.74, 1.0), wave * 0.38);
+        vec3 shell = mix(vec3(0.015, 0.025, 0.045), vec3(0.023, 0.039, 0.067), exp(-1.6 * inset));
+        shell += light * exp(-7.0 * inset) * (halo * (0.12 + 0.16 * wave) + rail * (0.11 + 0.34 * wave));
+        ${preview ? `
+          // Keep overlapping routes confined to their own doorway.
+          vec2 outward = vDoorOpening.xy;
+          float viewerSide = dot(cameraPosition.xz - vDoorBase.xz, outward);
+          float corridorSide = dot(vCorridorPosition.xz - vDoorBase.xz, outward);
+          if (viewerSide >= 0.0 || corridorSide < 0.0) discard;
+          vec3 opening = mix(cameraPosition, vCorridorPosition, -viewerSide / (corridorSide - viewerSide)) - vDoorBase;
+          float across = dot(opening.xz, vec2(-outward.y, outward.x));
+          float radius = vDoorOpening.z;
+          float margin = radius > 0.0 ? radius - length(vec2(across, opening.y))
+            : min(${HALF_WIDTH} - abs(across), min(opening.y, ${HEIGHT} - opening.y));
+          if (margin < 0.0) discard;
+          float end = vDoorOpening.w;
+          float fade = smoothstep(0.0, 0.13, margin) * (1.0 - smoothstep(end - min(end * 0.65, 4.5), end, vPassage.z));
+          outgoingLight = mix(vec3(0.006, 0.01, 0.023), shell, fade);
+        ` : 'outgoingLight = shell;'}
+        #include <opaque_fragment>`);
+  };
   return mesh;
 }
 
-export function corridorEntrances(routes: { start: PassageEnd; end: PassageEnd; color: THREE.Color; slide: boolean; reverse: boolean }[]) {
-  const positions: number[] = [], colors: number[] = [];
+export function corridorEntrances(routes: { start: PassageEnd; end: PassageEnd; color: THREE.Color }[]) {
+  const data: ShellData = { positions: [], colors: [], coords: [] };
   const doors: number[] = [], openings: number[] = [];
-  for (const { start, end, color, slide, reverse } of routes) {
+  for (const { start, end, color } of routes) {
     if (isDirectPassage(start, end)) continue;
-    const { points, samplesPerUnit } = passagePath(start, end, slide, reverse);
-    appendShell(positions, colors, passageSides(points, Math.max(2, Math.ceil(10 * samplesPerUnit) + 1)), color);
-    while (doors.length < positions.length) {
+    // Keep the doorway view on the entrance axis. Turns come into view after entering the passage.
+    const far = start.eye.clone().addScaledVector(start.outward, Math.min(6.4, start.eye.distanceTo(end.eye)));
+    const depth = appendShell(data, passageSides([start.eye, far]), color, start);
+    while (doors.length < data.positions.length) {
       doors.push(start.eye.x, start.radius ? start.eye.y : start.eye.y - EYE_HEIGHT, start.eye.z);
-      openings.push(start.outward.x, start.outward.z, start.radius ?? 0);
+      openings.push(start.outward.x, start.outward.z, start.radius ?? 0, depth);
     }
   }
-  const mesh = corridorShell(positions, colors, 'Corridor entrances');
+  const mesh = corridorShell(data, 'Corridor entrances', true);
   mesh.geometry.setAttribute('doorBase', new THREE.Float32BufferAttribute(doors, 3));
-  mesh.geometry.setAttribute('doorOpening', new THREE.Float32BufferAttribute(openings, 3));
-  // Nearby routes can overlap outside a room. Only show a corridor through its own doorway.
-  const varyings = 'varying vec3 vDoorBase; varying vec3 vDoorOpening; varying vec3 vCorridorPosition;';
-  mesh.material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${varyings}\nattribute vec3 doorBase; attribute vec3 doorOpening;`)
-      .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
-        vDoorBase = doorBase;
-        vDoorOpening = doorOpening;
-        vCorridorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${varyings}`)
-      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-        vec2 outward = vDoorOpening.xy;
-        float viewerSide = dot(cameraPosition.xz - vDoorBase.xz, outward);
-        float corridorSide = dot(vCorridorPosition.xz - vDoorBase.xz, outward);
-        if (viewerSide >= 0.0 || corridorSide < 0.0) discard;
-        vec3 opening = mix(cameraPosition, vCorridorPosition, -viewerSide / (corridorSide - viewerSide)) - vDoorBase;
-        float across = dot(opening.xz, vec2(-outward.y, outward.x));
-        float radius = vDoorOpening.z;
-        if (radius > 0.0) {
-          if (across * across + opening.y * opening.y > radius * radius) discard;
-        } else if (opening.y < 0.0 || opening.y > ${HEIGHT} || abs(across) > ${HALF_WIDTH}) discard;`);
-  };
+  mesh.geometry.setAttribute('doorOpening', new THREE.Float32BufferAttribute(openings, 4));
   return mesh;
 }
 
@@ -150,9 +206,9 @@ export class WalkPassage {
     this.path = points;
     this.length = length;
     this.samplesPerUnit = samplesPerUnit;
-    const positions: number[] = [], colors: number[] = [];
-    appendShell(positions, colors, passageSides(points), color);
-    this.group.add(corridorShell(positions, colors, 'Corridor shell'));
+    const data: ShellData = { positions: [], colors: [], coords: [] };
+    appendShell(data, passageSides(points), color);
+    this.group.add(corridorShell(data, 'Corridor shell'));
     this.addChevrons();
     if (elevator) {
       this.lifts = [this.lift(start, color), this.lift(end, color)];

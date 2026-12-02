@@ -5,6 +5,7 @@ import { hex, type Block, type FnGraph } from '../types';
 import { EDGE_COLORS, opColor } from './funcview';
 import { textTexture } from './labels';
 import { archFrameGeometry, archHalfWidthAt, STREET_ARCH, wallAboveArch } from './doorway';
+import { addByteRain } from './byterain';
 
 export const EYE_HEIGHT = 1.55;
 export const WALK_RADIUS = 0.32;
@@ -266,6 +267,7 @@ export class BlockRoom {
   private disposed = false;
   private unit = new THREE.BoxGeometry(1, 1, 1);
   private wall = new THREE.MeshBasicMaterial({ color: 0x252d45 });
+  private wallBytes: THREE.DataTexture | null = null;
   private trim = new THREE.MeshBasicMaterial({ color: 0x3c4870 });
   private page = 0;
   private callIndex = -1;
@@ -323,8 +325,10 @@ export class BlockRoom {
 
     if (this.zeroGravity) {
       const alphaMap = sphereDoorMask(this.halfDepth, this.exits);
-      const sphere = new THREE.Mesh(new THREE.SphereGeometry(this.halfDepth, 64, 40),
-        new THREE.MeshBasicMaterial({ color: this.wall.color, alphaMap, alphaTest: 0.5, side: THREE.DoubleSide }));
+      this.wall.alphaMap = alphaMap;
+      this.wall.alphaTest = 0.5;
+      this.wall.side = THREE.DoubleSide;
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(this.halfDepth, 64, 40), this.wall);
       const lattice = new THREE.Mesh(new THREE.SphereGeometry(this.halfDepth - 0.08, 24, 14),
         new THREE.MeshBasicMaterial({ color: 0x353f5a, alphaMap, alphaTest: 0.5, wireframe: true }));
       sphere.position.y = lattice.position.y = EYE_HEIGHT;
@@ -521,6 +525,11 @@ export class BlockRoom {
   get summaryPage() { return this.page + 1; }
   get selectedCall() { return this.calls[this.callIndex]; }
   get selectedExit() { return this.exits[this.exitIndex]; }
+
+  setBlockBytes(dump: string) {
+    if (this.disposed || this.wallBytes) return;
+    this.wallBytes = addByteRain(this.wall, dump, this.group.position, this.zeroGravity ? this.halfDepth : 0);
+  }
 
   setSummary(text: string) {
     if (text === this.summary) return;
@@ -721,6 +730,7 @@ export class BlockRoom {
 
   dispose() {
     this.disposed = true;
+    this.wallBytes?.dispose();
     disposeGroup(this.group);
   }
 }

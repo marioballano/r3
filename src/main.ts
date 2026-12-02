@@ -708,6 +708,9 @@ class App {
         (addr) => this.readRoomSummary(sock, addr));
       await w.enterRoom(room, motion, exit, arrival);
       if (w.room !== room || this.sock !== sock) return;
+      void sock.cmd(`p8b @ ${block.addr} @e:scr.color=0`).then(({ text, err }) => {
+        if (!err && w.room === room && this.sock === sock) room.setBlockBytes(text);
+      }).catch(() => {});
       if (walking) void summaryPending.then((text) => {
         if (w.room === room && this.sock === sock) room.setSummary(text);
       });

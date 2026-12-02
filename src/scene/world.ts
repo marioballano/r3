@@ -1247,8 +1247,7 @@ export class World {
         };
       } else if (!exit.edge && tower) end = this.streetEnd(tower);
       else return [];
-      return [{ start: this.roomEnd(room, exit), end, color: exit.color,
-        slide: exit.slide || !!destination?.slide, reverse: !!destination?.doorway }];
+      return [{ start: this.roomEnd(room, exit), end, color: exit.color }];
     });
     this.roomCorridors = corridorEntrances(routes);
     this.roomCorridors.position.copy(room.group.position).negate();
