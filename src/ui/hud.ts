@@ -37,6 +37,8 @@ export class Hud {
   private binaryKeys = h('span', { class: 'binary-keys hidden' }, h('kbd', {}, 'Tab'), ' next binary');
   onNavigate: (view: ViewShortcut) => void = () => {};
   private cross = h('div', { class: 'crosshair hidden' });
+  private lookHint = h('div', { class: 'look-hint hidden', role: 'status' },
+    h('strong', {}, 'Click to look around'), h('span', {}, 'Esc frees the cursor'));
   private walkStatus = h('div', { class: 'walk-status hidden' }, h('strong'), h('span'));
   private crumbs = h('div', { class: 'crumbs' });
   private depthEl = h('div', { class: 'depth hidden' });
@@ -71,6 +73,7 @@ export class Hud {
       h('div', { class: 'tr' }, this.seekEl, this.fname, this.viewEl, this.modeEl, this.depthEl),
       this.crumbs,
       this.cross,
+      this.lookHint,
       this.walkStatus,
       this.stats,
       this.log,
@@ -182,11 +185,16 @@ export class Hud {
   }
 
   setMode(mode: string) {
-    this.modeEl.textContent = mode === 'drone' ? '◉ DRONE · WASD QE ⇧ · mouse look'
+    this.modeEl.textContent = mode === 'drone' ? '◉ DRONE · WASD QE ⇧ · hold right mouse to look'
       : mode === 'walk' ? '◉ ON FOOT · WASD · ⇧ WASD/arrows sprint · Space jump' : '○ ORBIT';
     this.modeEl.classList.toggle('drone', mode === 'drone');
     this.modeEl.classList.toggle('on-foot', mode === 'walk');
-    this.cross.classList.toggle('hidden', mode === 'orbit');
+  }
+
+  /** walk's cursor: the crosshair while captured, a hint to click while free */
+  setLook(state: 'captured' | 'click' | 'none') {
+    this.cross.classList.toggle('hidden', state !== 'captured');
+    this.lookHint.classList.toggle('hidden', state !== 'click');
   }
 
   setWalkHint(title: string, controls = '') {

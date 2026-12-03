@@ -26,6 +26,14 @@ const press = (key: string) => page.keyboard.press(key);
 const view = (name: string, mode = 'orbit', map = false) => waitFor(
   `!${app}.busy && !${world}.rig.flying && ${world}.view === '${name}' && ${world}.rig.mode === '${mode}' && ${world}.roomMap === ${map}`,
 );
+// on foot, the first Esc frees a captured cursor; wait out the window in which a second Esc is ignored
+const freeCursor = async () => {
+  await waitFor(`!${world}.rig.lockingPointer`);
+  if (!await page.evaluate(`${world}.rig.locked`)) return;
+  await press('Escape');
+  await waitFor('!document.pointerLockElement');
+  await page.waitForTimeout(350);
+};
 const button = (label: string) => page.getByRole('group', { name: 'Switch view' }).getByRole('button', { name: label, exact: true });
 const controller = async (hand: string, key: number, grip = false) => {
   const frame = await page.evaluate<number>(`(() => {
@@ -81,19 +89,25 @@ try {
     return Math.abs(camera.position.y - 1.55) < 0.001 && camera.getWorldDirection(camera.position.clone()).z < -0.999;
   })()`), 'G lands at walking height facing the doorway');
 
+  // walk captures the cursor; the first Esc only frees it, and a free cursor doesn't turn the camera
   await waitFor(`!${world}.rig.lockingPointer`);
-  if (!await page.evaluate(`${world}.rig.locked`)) await press('l');
+  if (!await page.evaluate(`${world}.rig.locked`)) await page.mouse.click(640, 360);
   await waitFor(`${world}.rig.locked`);
-  await press('l');
+  await page.locator('.hud .crosshair').waitFor({ state: 'visible' });
+  await press('Escape');
   await waitFor('!document.pointerLockElement');
+  await view('city', 'walk');
+  await page.locator('.look-hint').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.hud .crosshair').isVisible(), false);
   const heading = await page.evaluate<number>(`${world}.engine.camera.rotation.y`);
   await page.mouse.move(640, 360);
-  await page.mouse.click(650, 360);
+  await page.mouse.move(900, 300, { steps: 6 });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(`${world}.engine.camera.rotation.y`), heading, 'a free cursor does not turn the camera');
+  await page.waitForTimeout(350);
   await press('d');
-  assert.equal(await page.evaluate(`${world}.rig.locked`), false);
-  assert.equal(await page.evaluate(`${world}.engine.camera.rotation.y`), heading);
-  await press('Shift+l');
   await waitFor(`${world}.rig.locked`);
+  await page.locator('.look-hint').waitFor({ state: 'hidden' });
 
   await page.evaluate(`(async () => {
     const { audio } = await import('/src/audio/audio.ts');
@@ -159,6 +173,7 @@ try {
   await view('function', 'orbit', true);
   await press('Escape');
   await view('interior', 'walk');
+  await freeCursor();
   await press('Escape');
   await view('function');
   assert.equal(await page.evaluate<number>(`${app}.seek`), block);
@@ -172,6 +187,15 @@ try {
   await view('city', 'walk');
   await press('f');
   await view('city', 'drone');
+  // drone keeps a free cursor and looks around only while the right button is held
+  assert.equal(await page.evaluate('!!document.pointerLockElement'), false);
+  const droneHeading = await page.evaluate<number>(`${world}.engine.camera.rotation.y`);
+  await page.mouse.move(640, 360);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(760, 360, { steps: 6 });
+  await page.mouse.up({ button: 'right' });
+  await waitFor('!document.pointerLockElement');
+  assert.notEqual(await page.evaluate<number>(`${world}.engine.camera.rotation.y`), droneHeading, 'right-drag turns the drone');
   await page.evaluate('if (document.pointerLockElement) document.exitPointerLock()');
   await waitFor('!document.pointerLockElement');
   await press('Escape');

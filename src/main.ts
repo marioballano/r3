@@ -63,7 +63,7 @@ const KEYS_HELP: [string, string][] = [
   ['↓ →  ↑ ←', 'core: follow fall-through / taken branch · predecessor / step back'],
   ['J K', 'core: next / previous instruction'],
   ['F', 'toggle Drone in City or either graph · from a building, fly out to City'],
-  ['L', 'lock or free the cursor in Walk and Drone · right-drag to look while free'],
+  ['click / Esc', 'Walk: capture the cursor to look around / free it again'],
   ['WASD / Space', 'Walk: move, Shift to sprint, Space to jump · Drone: Q/E down/up, hold right mouse to look'],
   ['E / Enter / ← →', 'Walk: use a nearby door or choose a room exit and travel'],
   ['Tab / ⇧ Tab', 'City or street: switch to the next / previous open binary'],
@@ -74,7 +74,7 @@ const KEYS_HELP: [string, string][] = [
   [':  ~', 'open the r2 console'],
   ['?', 'summon or dismiss r2clippy'],
   ['!', 'open or close the Ask Clippy prompt'],
-  ['Esc', 'close a panel or return to the previous view mode · browser may release the mouse first'],
+  ['Esc', 'close a panel or return to the previous view mode · in Walk, the first press frees the cursor'],
   ['H  T', 'overview · cinematic tour'],
 ];
 
@@ -272,6 +272,7 @@ class App {
         } else if (this.pendingView && this.pendingView !== 'map' && this.world.inPassage) this.world.cancelPassage();
         if (!this.busy || this.world.inCorridor) this.walkHint(tower, exit);
       },
+      look: (state) => this.hud?.setLook(state),
     };
     this.world.rig.onMode = (m) => {
       this.hud.setMode(m);
@@ -1111,7 +1112,7 @@ class App {
     if (!e.drone && w.rig.mode === 'drone') w.rig.setMode('orbit');
     if (e.view === 'city') {
       await this.doToCity(false);
-      if (e.drone) w.rig.setMode('drone', false);
+      if (e.drone) w.rig.setMode('drone');
       if (e.fi !== null) {
         this.select(e.fi, { push: false, addr: e.addr ?? undefined, fly: !e.walking, inspect: !e.walking });
       } else {
@@ -1146,7 +1147,7 @@ class App {
       }
       if (e.map && w.room && !w.roomMap) await this.showRoomMap(false);
     }
-    if (e.drone && w.view !== 'city') w.rig.setMode('drone', false);
+    if (e.drone && w.view !== 'city') w.rig.setMode('drone');
   }
 
   /** Move within the open core without touching history. */
@@ -1642,6 +1643,8 @@ class App {
     if (this.onWalkKey(e)) return;
     if (k === 'Escape') {
       e.preventDefault();
+      // the Esc that frees a captured cursor does only that; the next one changes the view
+      if (w.rig.takeEscape()) return;
       return this.requestView('previous');
     }
     if (drone && 'wasdqeWASDQE '.includes(k)) return; // flight keys belong to the rig

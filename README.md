@@ -99,7 +99,7 @@ shortcuts, updating WASM, and integration checks.
 - Double-click a `call` to follow it into the callee.
 - Press `Enter` on a selected block to visit its room on foot.
 
-**Buildings (`G` for Walk).** The camera descends near the selected tower or the binary's entry point and stops a few steps back from the entrance. Move the mouse to look, and click the scene to capture it. Footsteps follow your movement, and the camera sways gently as you walk. The system's reduced-motion setting turns off the sway. Every street entrance has a function nameplate. Look through the open doorway into the entry room, and look up to see `pdsf` strings written across nearby building facades.
+**Buildings (`G` for Walk).** The camera descends near the selected tower or the binary's entry point and stops a few steps back from the entrance. Walk captures the mouse so you can look around. `Esc` frees it and a click captures it again. Moving the free cursor doesn't turn the camera. Footsteps follow your movement, and the camera sways gently as you walk. The system's reduced-motion setting turns off the sway. Every street entrance has a function nameplate. Look through the open doorway into the entry room, and look up to see `pdsf` strings written across nearby building facades.
 
 - Each room is a basic block. Green doors take the true branch, red doors take the false branch, and a blue door follows a single successor. Floor numbers count the fewest edges from the entry block. Doors for jumps to lower addresses use sliding elevators. Switch cases show their decimal value and any printable ASCII character. In spherical rooms they use circular openings.
 - Solid room and corridor walls leave the sightline open through doorways. Street and return doors have rounded arches, and the entry arch looks out onto the live street. Before entering a branch corridor, you can see its floor, walls and rails beside a glowing `pdsb` excerpt from the destination block.
@@ -122,7 +122,7 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 **Getting around:**
 
 - **Palette (`Ctrl K` or `/`):** fuzzy search over functions, imports, strings ("used by N fns"), sections, symbols, `0xaddresses` and commands. Prefixes `f:` `s:` `i:` `>` narrow the search.
-- **Drone (`F`):** free flight with `WASD`, `Q`/`E`, `Shift` to boost and the wheel for speed. Look with pointer lock or the right mouse button. You collide with buildings and the ground.
+- **Drone (`F`):** free flight with `WASD`, `Q`/`E`, `Shift` to boost and the wheel for speed. The cursor stays free for clicking: hold the right mouse button to look around. You collide with buildings and the ground.
 - **Radar:** the minimap shows the city footprint, the focus neighbourhood and your camera cone. Click it to travel.
 - **History:** `Alt ←` / `Alt →`, mouse back/forward or `Backspace`, plus a breadcrumb trail.
 
@@ -143,7 +143,7 @@ The switcher at the bottom shows the current view and lets you jump directly to 
 | `↓ → ↑ ←`, `J` `K` | core: walk the control flow / step instructions |
 | `Ctrl K`, `/` | search everything |
 | `F` | toggle drone flight in City or either graph. From a building or the room map, fly out to City |
-| `L` | lock or free the cursor in Walk and Drone. Right-drag to look while the cursor is free |
+| click / `Esc` | Walk: capture the cursor to look around / free it again |
 | `WASD` or `↑ ↓`, `Shift` + `WASD` or arrows, `Space` | walk, sprint, jump |
 | `E` or `Enter` on foot | enter a nearby building or take the room exit you face. `← →` selects a room exit |
 | `Tab` / `Shift Tab` | City or street: switch to the next or previous open binary |
@@ -156,7 +156,7 @@ The switcher at the bottom shows the current view and lets you jump directly to 
 | `T` · `H` | cinematic tour · overview |
 | `?` · `F1` | summon or dismiss r2clippy · show controls |
 | `!` | open or close the Ask Clippy prompt |
-| `Esc` | close a panel or return to the previous view mode. Function selections within a view are skipped. The browser may release the mouse on the first press |
+| `Esc` | close a panel or return to the previous view mode. Function selections within a view are skipped. In Walk, the first press only frees the cursor |
 
 ### The shell
 
