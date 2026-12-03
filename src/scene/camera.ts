@@ -5,10 +5,12 @@ import type { Engine } from './engine';
 
 export type CamMode = 'orbit' | 'drone' | 'walk';
 
-const WALK_LOOK_SPEED = 0.0068;
+const WALK_LOOK_SPEED = 0.0028;
 const DRONE_LOOK_SPEED = 0.0022;
 /** some Chrome/Windows setups report one huge movement right after the pointer is captured */
 const MAX_LOOK_DELTA = 500;
+/** a left-button press in drone turns into a look-around drag once it moves this far (a click still picks) */
+const DRAG_LOOK_THRESHOLD = 5;
 /** how long after the browser frees the cursor an Esc still counts as the one that freed it */
 const ESC_RELEASE_MS = 300;
 const WALK_SPEED = 6;
@@ -68,6 +70,8 @@ export class CameraRig {
   private inFlight = false;
   private flight: object | null = null;
   private dragging = false;
+  /** where a left-button press in drone started, until it moves far enough to be a drag */
+  private dragStart: { x: number; y: number } | null = null;
   private lastMouse: { x: number; y: number } | null = null;
   private lastMouseLook = -Infinity;
   private lockingPointer = false;
@@ -123,20 +127,27 @@ export class CameraRig {
       this.keys.clear();
       this.lastMouse = null;
       this.dragging = false;
+      this.dragStart = null;
     });
     window.addEventListener('mouseout', (e) => {
       if (!e.relatedTarget) this.lastMouse = null;
     });
     window.addEventListener('mousemove', (e) => {
-      if (this.inputPaused || this.mode === 'orbit' || this.walkBlocked || this.flying) return;
+      if (this.inputPaused || this.mode === 'orbit' || (this.mode === 'walk' && this.walkBlocked) || this.flying) return;
       let dx = e.movementX;
       let dy = e.movementY;
       if (this.locked) {
         if (Math.abs(dx) > MAX_LOOK_DELTA || Math.abs(dy) > MAX_LOOK_DELTA) return;
       } else {
-        // a free cursor only turns the camera while the right button is held
+        // a free cursor only turns the camera while dragging
         if (!this.dragging) {
           this.lastMouse = null;
+          return;
+        }
+        if (this.dragStart) {
+          if (Math.hypot(e.clientX - this.dragStart.x, e.clientY - this.dragStart.y) < DRAG_LOOK_THRESHOLD) return;
+          this.dragStart = null;
+          this.lastMouse = { x: e.clientX, y: e.clientY };
           return;
         }
         dx = this.lastMouse ? e.clientX - this.lastMouse.x : e.movementX;
@@ -179,8 +190,15 @@ export class CameraRig {
     canvas.addEventListener('pointerdown', (e) => {
       if (this.inputPaused) return;
       if (this.mode === 'walk' && !this.walkBlocked && e.button === 0) this.lock();
+      // drone: a left drag looks around (a click without moving still picks)
+      if (this.mode === 'drone' && e.button === 0) {
+        this.dragging = true;
+        this.dragStart = { x: e.clientX, y: e.clientY };
+        this.lastMouse = null;
+      }
       if (e.button === 2 && (this.mode === 'drone' || (this.mode === 'walk' && !this.locked))) {
         this.dragging = true;
+        this.dragStart = null;
         this.lastMouse = { x: e.clientX, y: e.clientY };
         // drone keeps a free cursor: capture it only while the right button is held, so turning
         // never stops at the screen edge. If the capture is refused, the drag above still turns.
@@ -192,6 +210,7 @@ export class CameraRig {
     });
     window.addEventListener('pointerup', () => {
       this.dragging = false;
+      this.dragStart = null;
       if (this.dragLock && this.locked) this.unlock();
     });
     canvas.addEventListener('contextmenu', (e) => this.mode !== 'orbit' && e.preventDefault());
