@@ -62,6 +62,8 @@ export type Pick =
   | { kind: 'op'; addr: number }
   | { kind: 'ring'; site: number; caller: number; callee: number };
 
+export type LookState = 'captured' | 'click' | 'none';
+
 export interface WorldEvents {
   hover?: (p: Pick | null, screen: { x: number; y: number }) => void;
   click?: (p: Pick | null) => void;
@@ -72,6 +74,8 @@ export interface WorldEvents {
   previewStrings?: (tower: Tower) => Promise<void>;
   roomExit?: (exit: RoomExit) => void;
   walkHint?: (tower: Tower | null, exit?: RoomExit) => void;
+  /** walk's cursor: captured (crosshair), free and waiting for a click, or neither */
+  look?: (state: LookState) => void;
   enterCity?: (city: { fd: number; path: string }) => boolean;
 }
 
@@ -118,6 +122,7 @@ export class World {
   private pointer = new THREE.Vector2(9, 9);
   private pointerPx = { x: 0, y: 0 };
   private pointerDirty = false;
+  private lookState: LookState = 'none';
   private hoverKey = '';
   hovered: Pick | null = null;
   private placeholder = true;
@@ -234,7 +239,13 @@ export class World {
         this.ev.walkHint?.(this.view === 'city' ? this.nearEntrance() : null, aimed);
       }
       if (this.xrRay) this.pointerDirty = true; // the controller moves every frame
-      if (this.rig.mode !== 'orbit' && this.rig.locked) {
+      const look: LookState = this.rig.mode === 'walk' && this.rig.locked ? 'captured' : this.rig.needsClick ? 'click' : 'none';
+      if (look !== this.lookState) {
+        this.lookState = look;
+        this.ev.look?.(look);
+      }
+      // on foot the crosshair picks; drone's right-drag capture keeps picking under the cursor
+      if (look === 'captured') {
         this.pointer.set(0, 0);
         this.pointerPx = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
         this.pointerDirty = true;

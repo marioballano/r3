@@ -7,6 +7,10 @@ export type CamMode = 'orbit' | 'drone' | 'walk';
 
 const WALK_LOOK_SPEED = 0.0068;
 const DRONE_LOOK_SPEED = 0.0022;
+/** some Chrome/Windows setups report one huge movement right after the pointer is captured */
+const MAX_LOOK_DELTA = 500;
+/** how long after the browser frees the cursor an Esc still counts as the one that freed it */
+const ESC_RELEASE_MS = 300;
 const WALK_SPEED = 6;
 const SPRINT_SPEED = 16;
 const JUMP_SPEED = 8.9;
@@ -63,7 +67,11 @@ export class CameraRig {
   private lastMouse: { x: number; y: number } | null = null;
   private lastMouseLook = -Infinity;
   private lockingPointer = false;
-  private pointerUnlocked = false;
+  /** the pointer was captured only for a right-button drag in drone, and is freed when it ends */
+  private dragLock = false;
+  private hadLock = false;
+  private selfRelease = false;
+  private releasedAt = -Infinity;
   private inputPaused = false;
   private corridorActive = false;
   private corridorFacing: 1 | -1 = 1;
@@ -79,16 +87,6 @@ export class CameraRig {
     window.addEventListener('keydown', (e) => {
       if (this.inputPaused || this.mode === 'orbit' || this.typing(e) || e.defaultPrevented) return;
       const k = e.key.toLowerCase();
-      if (k === 'l' && !e.isComposing && !this.engine.presenting) {
-        e.preventDefault();
-        if (e.repeat) return;
-        this.dragging = false;
-        this.lastMouse = null;
-        this.pointerUnlocked = this.locked || this.lockingPointer;
-        if (this.locked) document.exitPointerLock();
-        else if (!this.pointerUnlocked) this.lock();
-        return;
-      }
       if (this.mode === 'walk' && k === ' ') {
         if (this.corridorSpeed() === undefined) {
           if (this.floating) this.keys.add(' ');
@@ -122,8 +120,11 @@ export class CameraRig {
       if (this.inputPaused || this.mode === 'orbit' || this.walkBlocked || this.flying) return;
       let dx = e.movementX;
       let dy = e.movementY;
-      if (!this.locked) {
-        if (!this.dragging && (this.pointerUnlocked || e.target !== canvas)) {
+      if (this.locked) {
+        if (Math.abs(dx) > MAX_LOOK_DELTA || Math.abs(dy) > MAX_LOOK_DELTA) return;
+      } else {
+        // a free cursor only turns the camera while the right button is held
+        if (!this.dragging) {
           this.lastMouse = null;
           return;
         }
@@ -148,19 +149,40 @@ export class CameraRig {
     document.addEventListener('pointerlockchange', () => {
       this.lockingPointer = false;
       this.lastMouse = null;
-      if ((this.pointerUnlocked || this.inputPaused || this.mode === 'orbit') && this.locked) document.exitPointerLock();
+      if (this.locked) {
+        this.hadLock = true;
+        // a drag capture that arrives after the button was released, or a capture where none belongs
+        const stray = this.dragLock ? !this.dragging : this.mode !== 'walk';
+        if (stray || this.inputPaused) this.unlock();
+      } else {
+        // freed by the browser (Esc, focus loss) rather than by us
+        if (this.hadLock && !this.selfRelease) this.releasedAt = performance.now();
+        this.hadLock = this.selfRelease = this.dragLock = false;
+      }
       this.canvas.classList.toggle('walk-pointer', this.mode === 'walk' && this.locked);
     });
-    document.addEventListener('pointerlockerror', () => { this.lockingPointer = false; });
+    document.addEventListener('pointerlockerror', () => {
+      this.lockingPointer = false;
+      this.dragLock = false;
+    });
     canvas.addEventListener('pointerdown', (e) => {
       if (this.inputPaused) return;
       if (this.mode === 'walk' && !this.walkBlocked && e.button === 0) this.lock();
-      if (e.button === 2 && (this.mode === 'drone' || (this.mode === 'walk' && this.pointerUnlocked))) {
+      if (e.button === 2 && (this.mode === 'drone' || (this.mode === 'walk' && !this.locked))) {
         this.dragging = true;
         this.lastMouse = { x: e.clientX, y: e.clientY };
+        // drone keeps a free cursor: capture it only while the right button is held, so turning
+        // never stops at the screen edge. If the capture is refused, the drag above still turns.
+        if (this.mode === 'drone') {
+          this.dragLock = true;
+          this.lock();
+        }
       }
     });
-    window.addEventListener('pointerup', () => (this.dragging = false));
+    window.addEventListener('pointerup', () => {
+      this.dragging = false;
+      if (this.dragLock && this.locked) this.unlock();
+    });
     canvas.addEventListener('contextmenu', (e) => this.mode !== 'orbit' && e.preventDefault());
     canvas.addEventListener(
       'wheel',
@@ -184,6 +206,33 @@ export class CameraRig {
     return document.pointerLockElement === this.canvas;
   }
 
+  /** free the cursor ourselves (not an Esc the browser handled) */
+  unlock() {
+    if (!this.locked) return;
+    this.selfRelease = true;
+    document.exitPointerLock();
+  }
+
+  /**
+   * An Esc that frees the captured cursor should do only that. Browsers differ on whether
+   * that Esc reaches the page and on whether it arrives before or after the pointer is freed,
+   * so this is true while captured and briefly after the browser freed it. While still
+   * captured, it frees the cursor itself (synthetic keys and some webviews don't).
+   */
+  takeEscape() {
+    if (this.locked) {
+      document.exitPointerLock();
+      return true;
+    }
+    return performance.now() - this.releasedAt < ESC_RELEASE_MS;
+  }
+
+  /** on foot with a free cursor: a click captures it to look around */
+  get needsClick() {
+    return this.mode === 'walk' && !this.locked && !this.lockingPointer && !this.walkBlocked
+      && !this.flying && !this.inputPaused && !this.engine.presenting;
+  }
+
   setInputPaused(paused: boolean) {
     this.inputPaused = paused;
     if (!paused) return;
@@ -191,7 +240,7 @@ export class CameraRig {
     this.dragging = false;
     this.lastMouse = null;
     this.jumpQueued = false;
-    if (this.locked) document.exitPointerLock();
+    this.unlock();
   }
 
   get walkDirection() {
@@ -200,7 +249,7 @@ export class CameraRig {
     return (Number(forward) - Number(backward)) * this.corridorFacing;
   }
 
-  setMode(m: CamMode, lock = true) {
+  setMode(m: CamMode) {
     if (m === this.mode) return;
     this.stop();
     const cam = this.engine.camera;
@@ -214,9 +263,11 @@ export class CameraRig {
       this.engine.idleOrbit = false;
       ctl.autoRotate = false;
       this.resetMotion();
-      if (lock && !this.locked) this.lock();
+      // only walk keeps the cursor captured; drone captures it during a right-button drag
+      if (m === 'walk') this.lock();
+      else this.unlock();
     } else {
-      if (this.locked) document.exitPointerLock();
+      this.unlock();
       const dir = new THREE.Vector3();
       cam.getWorldDirection(dir);
       ctl.target.copy(cam.position).addScaledVector(dir, 40);
@@ -262,14 +313,25 @@ export class CameraRig {
   }
 
   lock() {
-    if (this.pointerUnlocked || this.engine.presenting || this.inputPaused || !this.canvas.requestPointerLock || this.locked || this.lockingPointer) return;
-    this.lockingPointer = true;
-    try {
-      const r = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-      r?.catch?.(() => { this.lockingPointer = false; });
-    } catch {
-      this.lockingPointer = false;
-    }
+    if (this.engine.presenting || this.inputPaused || !this.canvas.requestPointerLock || this.locked || this.lockingPointer) return;
+    // ask for raw mouse input (no OS acceleration) and fall back where it isn't supported
+    const request = (raw: boolean) => {
+      this.lockingPointer = true;
+      const retry = (err: unknown) => {
+        if (raw && err instanceof DOMException && err.name === 'NotSupportedError') request(false);
+        else {
+          this.lockingPointer = false;
+          this.dragLock = false;
+        }
+      };
+      try {
+        const r = (raw ? this.canvas.requestPointerLock({ unadjustedMovement: true }) : this.canvas.requestPointerLock()) as unknown as Promise<void> | undefined;
+        r?.catch?.(retry);
+      } catch (err) {
+        retry(err);
+      }
+    };
+    request(true);
   }
 
   walkStride(distance: number, dt: number, speed: number, sprint: boolean) {

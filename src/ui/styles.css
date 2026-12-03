@@ -284,6 +284,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); 
 }
 .hud .walk-status strong { display: block; color: #ebfaff; font-size: 12px; overflow-wrap: anywhere; }
 .hud .walk-status span { display: block; }
+.hud .look-hint {
+  position: absolute; left: 50%; top: calc(50% + 28px); transform: translateX(-50%);
+  width: max-content; padding: 7px 12px; text-align: center; pointer-events: none;
+  background: rgba(9, 12, 27, 0.88); border: 1px solid rgba(255, 227, 117, 0.45);
+  font: 11px/1.5 var(--mono); color: #b9c8e5;
+}
+.hud .look-hint strong { display: block; color: var(--yel); font-size: 12px; }
 @media (max-width: 760px) {
   .hud .walk-status { bottom: 106px; }
 }
