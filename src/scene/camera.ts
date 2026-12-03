@@ -381,7 +381,7 @@ export class CameraRig {
   }
 
   /** Smooth flight; long hops arc up over the skyline instead of cutting through it. */
-  flyTo(pos: THREE.Vector3, target: THREE.Vector3, duration = 2.2, ease = 'power3.inOut'): Promise<void> {
+  flyTo(pos: THREE.Vector3, target: THREE.Vector3, duration = 2.2, ease = 'power3.inOut', approach?: THREE.CurvePath<THREE.Vector3>): Promise<void> {
     const cam = this.engine.camera;
     const ctl = this.engine.controls;
     this.tween?.kill();
@@ -398,7 +398,13 @@ export class CameraRig {
       const along = Math.max(p0.dot(this.liftAxis), pos.dot(this.liftAxis));
       mid.addScaledVector(this.liftAxis, along - mid.dot(this.liftAxis) + lift * 0.6);
     }
-    const curve = new THREE.QuadraticBezierCurve3(p0, mid, pos.clone());
+    const curve = approach ?? new THREE.QuadraticBezierCurve3(p0, mid, pos.clone());
+    const arrival = target.clone().sub(pos);
+    const yaw = this.yaw;
+    const pitch = this.pitch;
+    const turn = Math.atan2(-arrival.x, -arrival.z) - yaw;
+    const yawDelta = Math.atan2(Math.sin(turn), Math.cos(turn));
+    const endPitch = Math.atan2(arrival.y, Math.hypot(arrival.x, arrival.z));
     this.onFlight(pos, target);
     const look = new THREE.Vector3();
     const o = { t: 0 };
@@ -411,11 +417,14 @@ export class CameraRig {
         duration,
         ease,
         onUpdate: () => {
-          curve.getPoint(o.t, cam.position);
-          look.copy(t0).lerp(target, o.t);
-          if (this.mode === 'orbit') ctl.target.copy(look);
-          else {
-            cam.lookAt(look);
+          cam.position.copy(curve.getPoint(o.t, cam.position));
+          if (this.mode === 'orbit') ctl.target.copy(t0).lerp(target, o.t);
+          else if (approach) {
+            this.yaw = yaw + yawDelta * o.t;
+            this.pitch = THREE.MathUtils.lerp(pitch, endPitch, o.t);
+            cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+          } else {
+            cam.lookAt(look.copy(t0).lerp(target, o.t));
             const d = look.clone().sub(cam.position).normalize();
             this.yaw = Math.atan2(-d.x, -d.z);
             this.pitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1));

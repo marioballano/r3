@@ -41,7 +41,7 @@ final class FileDropWebView: WKWebView {
     }
 }
 
-final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     private(set) var target: LaunchTarget
     let web: FileDropWebView
     private let client: URLSession
@@ -84,6 +84,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
             (NSApp.delegate as? AppDelegate)?.showOpenDialog(initialURL: url, parent: window)
         }
         web.navigationDelegate = self
+        web.uiDelegate = self
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "r3")
         web.load(URLRequest(url: URL(string: "r3://app/index.html")!))
     }
@@ -110,6 +111,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(action.request.url?.scheme == "r3" && action.request.url?.host == "app" ? .allow : .cancel)
+    }
+    // WKWebView exposes this permission through a private delegate callback.
+    @objc(_webViewDidRequestPointerLock:completionHandler:)
+    func webViewDidRequestPointerLock(_ view: WKWebView, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(view.window?.isKeyWindow == true && view.url?.scheme == "r3" && view.url?.host == "app")
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let alert = NSAlert(); alert.messageText = "The r3 tab stopped"

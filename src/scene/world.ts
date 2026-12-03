@@ -585,6 +585,20 @@ export class World {
     return { pos: face.clone().add(new THREE.Vector3(0, 0, distance)), target: face };
   }
 
+  private approachStreet(pos: THREE.Vector3, target: THREE.Vector3) {
+    const start = this.engine.camera.position.clone();
+    const roofline = this.city?.maxHeight ?? 0;
+    const height = Math.max(roofline + 8, THREE.MathUtils.lerp(start.y, pos.y, 0.55));
+    const aboveStreet = pos.clone().setY(height);
+    const approach = new THREE.CurvePath<THREE.Vector3>();
+    // Cross above the rooftops, then descend within the clear space in front of the door.
+    approach.add(new THREE.CubicBezierCurve3(start, start.clone().setY(Math.max(start.y, height)),
+      aboveStreet.clone().setY(height + 4), aboveStreet));
+    approach.add(new THREE.CubicBezierCurve3(aboveStreet, aboveStreet.clone().lerp(pos, 0.4),
+      pos.clone().add(new THREE.Vector3(0, 0, 1.2)), pos));
+    return this.rig.flyTo(pos, target, 2.65, 'sine.inOut', approach);
+  }
+
   startStreet(tower: Tower, approach = false, preservePosition = false) {
     this.stopTour();
     if (this.rig.mode !== 'walk') this.beforeWalk = this.cameraFrame();
@@ -596,9 +610,10 @@ export class World {
     this.showStreetLevel();
     this.ev.caption?.('');
     const frame = this.streetFrame(tower);
-    if (approach) void this.flyTo(frame.pos, frame.target, 2.65, 'sine.inOut');
-    else if (!preservePosition) this.rig.place(frame.pos, frame.target);
+    const flight = approach ? this.approachStreet(frame.pos, frame.target) : undefined;
+    if (!approach && !preservePosition) this.rig.place(frame.pos, frame.target);
     this.updateStreetVista(this.engine.time);
+    return flight;
   }
 
   private showStreetLevel() {

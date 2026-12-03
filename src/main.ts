@@ -694,9 +694,10 @@ class App {
       return;
     }
     this.select(tower.fnIndex, { fly: false, addr: tower.fnIndex === fi ? addr : undefined, inspect: false, push: false });
-    w.startStreet(tower, true);
+    const flight = w.startStreet(tower, true);
     this.inspector.toggle(false, false);
     this.pushNavigation({ view: 'city', fi: tower.fnIndex, addr: this.seek });
+    await flight;
     this.walkHint(w.nearEntrance());
   }
 

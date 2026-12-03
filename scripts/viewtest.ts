@@ -52,7 +52,18 @@ try {
   const fi = await page.evaluate<number>(`${app}.sel`);
   assert.match(await page.evaluate<string>(`${app}.model.fns[${fi}].name`), /decode/);
 
-  await button('Walk').click();
+  const departure = await page.evaluate<{ height: number; tilt: number }>(`(() => {
+    const { engine, rig } = ${world};
+    const camera = engine.camera;
+    const tilt = () => camera.getWorldDirection(camera.position.clone()).y;
+    const samples = window.__streetFlight = [];
+    const stop = engine.add(() => {
+      if (rig.mode === 'walk' && rig.flying) samples.push({ height: camera.position.y, tilt: tilt() });
+      else if (samples.length) stop();
+    });
+    return { height: camera.position.y, tilt: tilt() };
+  })()`);
+  await press('g');
   await view('city', 'walk');
   assert.ok(await page.locator('.binary-keys').isVisible());
   assert.equal(await button('Walk').getAttribute('aria-pressed'), 'true');
@@ -61,6 +72,14 @@ try {
     return w.engine.camera.position.z - tower.pos.z - tower.width / 2;
   })()`);
   assert.ok(distance >= 2.8 && distance < 4, `street start: ${distance} from the doorway`);
+  const flight = await page.evaluate<{ height: number; tilt: number }[]>('window.__streetFlight');
+  assert.ok(flight.some(({ height }) => height > 2.55 && height < departure.height - 1), 'G descends through intermediate heights');
+  assert.ok(flight.every(({ tilt }) => tilt >= Math.min(departure.tilt, 0) - 0.01 && tilt <= Math.max(departure.tilt, 0) + 0.01),
+    'G levels its view without dipping toward the ground');
+  assert.ok(await page.evaluate(`(() => {
+    const { camera } = ${world}.engine;
+    return Math.abs(camera.position.y - 1.55) < 0.001 && camera.getWorldDirection(camera.position.clone()).z < -0.999;
+  })()`), 'G lands at walking height facing the doorway');
 
   await waitFor(`!${world}.rig.lockingPointer`);
   if (!await page.evaluate(`${world}.rig.locked`)) await press('l');
