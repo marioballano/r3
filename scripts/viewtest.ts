@@ -210,6 +210,13 @@ try {
   await page.mouse.up({ button: 'right' });
   await waitFor('!document.pointerLockElement');
   assert.notEqual(await page.evaluate<number>(`${world}.engine.camera.rotation.y`), droneHeading, 'right-drag turns the drone');
+  const leftHeading = await page.evaluate<number>(`${world}.engine.camera.rotation.y`);
+  await page.mouse.move(640, 360);
+  await page.mouse.down();
+  await page.mouse.move(520, 360, { steps: 6 });
+  await page.mouse.up();
+  assert.notEqual(await page.evaluate<number>(`${world}.engine.camera.rotation.y`), leftHeading, 'a left drag turns the drone');
+  assert.equal(await page.evaluate('!!document.pointerLockElement'), false);
   await page.evaluate('if (document.pointerLockElement) document.exitPointerLock()');
   await waitFor('!document.pointerLockElement');
   await press('Escape');

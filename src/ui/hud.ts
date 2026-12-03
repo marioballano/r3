@@ -185,7 +185,7 @@ export class Hud {
   }
 
   setMode(mode: string) {
-    this.modeEl.textContent = mode === 'drone' ? '◉ DRONE · WASD QE ⇧ · hold right mouse to look'
+    this.modeEl.textContent = mode === 'drone' ? '◉ DRONE · WASD QE ⇧ · drag to look'
       : mode === 'walk' ? '◉ ON FOOT · WASD · ⇧ WASD/arrows sprint · Space jump' : '○ ORBIT · WASD QE ⇧ glide';
     this.modeEl.classList.toggle('drone', mode === 'drone');
     this.modeEl.classList.toggle('on-foot', mode === 'walk');

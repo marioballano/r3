@@ -122,7 +122,7 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 **Getting around:**
 
 - **Palette (`Ctrl K` or `/`):** fuzzy search over functions, imports, strings ("used by N fns"), sections, symbols, `0xaddresses` and commands. Prefixes `f:` `s:` `i:` `>` narrow the search.
-- **Drone (`F`):** free flight with `WASD`, `Q`/`E`, `Shift` to boost and the wheel for speed. The cursor stays free for clicking: hold the right mouse button to look around. You collide with buildings and the ground.
+- **Drone (`F`):** free flight with `WASD`, `Q`/`E`, `Shift` to boost and the wheel for speed. The cursor stays free for clicking: drag to look around. The right mouse button also captures the cursor while held, so you can keep turning past the screen edge. You collide with buildings and the ground.
 - **Radar:** the minimap shows the city footprint, the focus neighbourhood and your camera cone. Click it to travel.
 - **History:** `Alt ←` / `Alt →`, mouse back/forward or `Backspace`, plus a breadcrumb trail.
 
