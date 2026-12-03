@@ -2,7 +2,8 @@
 // side by side into the canvas, plus two tracked-pointer controllers with xr-standard gamepads.
 (() => {
   const FBW = 1600, FBH = 800;
-  const state = { yaw: 0, pitch: 0, x: 0, y: 1.6, z: 0, ctlPitch: 0 };
+  // ctl: the right controller's offset from the head (the left one mirrors it)
+  const state = { yaw: 0, pitch: 0, x: 0, y: 1.6, z: 0, ctlPitch: 0, ctl: [0.18, -0.25, -0.25] };
   const mkPad = () => ({ axes: [0, 0, 0, 0], buttons: Array.from({ length: 7 }, () => ({ pressed: false, touched: false, value: 0 })), mapping: 'xr-standard', connected: true, hapticActuators: [{ pulse: () => Promise.resolve(true) }] });
   const sources = ['left', 'right'].map((handedness) => ({ handedness, targetRayMode: 'tracked-pointer', targetRaySpace: { h: handedness, k: 'ray' }, gripSpace: { h: handedness, k: 'grip' }, gamepad: mkPad(), profiles: ['oculus-touch-v3'], hand: null }));
 
@@ -65,9 +66,15 @@
       return { views, transform: xform(mat(state.yaw, state.pitch, state.x, state.y, state.z)), emulatedPosition: false };
     }
     getPose(space) {
+      // state.override[hand]: a column-major reference-space matrix for that controller (both spaces)
+      const o = state.override?.[space.h];
+      if (o) return { transform: xform(new Float32Array(o)), emulatedPosition: false };
       const right = space.h === 'right';
-      const p = local(right ? 0.18 : -0.18, -0.25, -0.25);
-      return { transform: xform(mat(state.yaw, state.pitch + state.ctlPitch, ...p)), emulatedPosition: false };
+      const [cx, cy, cz] = state.ctl;
+      const p = local(right ? cx : -cx, cy, cz);
+      // the grip space is pitched ~45° up from the aim ray on Touch controllers (IWER's meta.js gripOffsetMatrix)
+      const grip = space.k === 'grip' ? Math.PI / 4 : 0;
+      return { transform: xform(mat(state.yaw, state.pitch + state.ctlPitch + grip, ...p)), emulatedPosition: false };
     }
   }
   class XRWebGLLayer {
@@ -91,7 +98,7 @@
     frames: 0,
     get session() { return current; },
     stick(h, x, y) { const a = src(h).gamepad.axes; a[2] = x; a[3] = y; },
-    button(h, i, on) { const b = src(h).gamepad.buttons[i]; b.pressed = on; b.value = on ? 1 : 0; },
+    button(h, i, on) { const b = src(h).gamepad.buttons[i]; b.pressed = on; b.touched = on; b.value = on ? 1 : 0; },
     select(h) {
       for (const t of ['selectstart', 'select', 'selectend']) {
         const e = new Event(t);

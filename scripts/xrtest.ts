@@ -77,6 +77,50 @@ check(s.presenting && s.rigS === 1, 'presenting at life scale', s);
 check(await ev<boolean>(`document.querySelector('.xrbar').classList.contains('hidden')`), 'buttons hidden while presenting');
 await shot('01-vr-city');
 
+step('data gloves on both controllers');
+await frames(5);
+const G = () =>
+  ev<{ meshes: number; wrist: boolean; laser: number; index: number; middle: number }>(`(() => {
+    const sc = window.__r3.world.engine.scene, rig = sc.getObjectByName('xr-rig');
+    const L = sc.getObjectByName('glove-left'), R = sc.getObjectByName('glove-right');
+    const meshes = ['glove-left-mesh', 'glove-right-mesh'].filter((n) => sc.getObjectByName(n)?.isSkinnedMesh).length;
+    const screen = L?.getObjectByName('wrist-screen');
+    const wrist = !!screen && screen.children.some((c) => c.isMesh && c.renderOrder === 1600);
+    const P = (o) => o.getWorldPosition(new (rig.position.constructor)());
+    const lens = R && P(R.getObjectByName('laser-emitter'));
+    const laser = lens ? Math.min(...[0, 1].map((i) => P(rig.getObjectByName('xr-laser-' + i)).distanceTo(lens))) : 1;
+    const reach = (f) => (R ? P(R.getObjectByName(f + '-finger-tip')).distanceTo(P(R.getObjectByName('wrist'))) : 0);
+    return { meshes, wrist, laser: +laser.toFixed(4), index: +reach('index').toFixed(4), middle: +reach('middle').toFixed(4) };
+  })()`);
+let g = await G();
+check(g.meshes === 2, 'two skinned gloves', g.meshes);
+check(g.wrist, 'wrist display projected from the left keypad');
+check(g.laser < 0.01, 'the laser starts at the right knuckle lens', g.laser);
+await ev(`(() => { __xr.state.ctl = [0.11, -0.13, -0.3]; __xr.state.pitch = -0.35; __xr.state.ctlPitch = 0.5; })()`);
+await frames(6);
+await shot('01b-vr-gloves-point');
+await ev(`__xr.button('right', 0, true)`);
+await ev(`__xr.button('right', 1, true)`);
+await ev(`__xr.button('left', 1, true)`);
+await frames(12);
+const g2 = await G();
+check(g2.index < g.index - 0.02 && g2.middle < g.middle - 0.02, 'trigger + grip close the fingers', { open: [g.index, g.middle], fist: [g2.index, g2.middle] });
+await shot('01c-vr-gloves-fist');
+for (const [h, b] of [['right', 0], ['right', 1], ['left', 1]] as const) await ev(`__xr.button('${h}', ${b}, false)`);
+// glance at the left wrist like a watch: forearm across the body, palm down
+await ev(`(() => {
+  const sc = window.__r3.world.engine.scene, V = sc.position.constructor, M = sc.matrix.constructor;
+  const Y = new V(-0.75, -0.1, 0.65).normalize();
+  const X = new V(-0.3, -0.75, -0.55); X.addScaledVector(Y, -X.dot(Y)).normalize();
+  const m = new M().makeBasis(X, Y, new V().crossVectors(X, Y)).setPosition(-0.08, 1.3, -0.34);
+  __xr.state.override = { left: Array.from(m.elements) };
+  __xr.state.pitch = -0.55;
+})()`);
+await frames(6);
+await shot('01d-vr-wrist-display');
+await ev(`(() => { __xr.state.override = null; __xr.state.ctl = [0.18, -0.25, -0.25]; __xr.state.pitch = 0; __xr.state.ctlPitch = 0; })()`);
+await frames(6);
+
 step('aim at the tallest tower → hover card');
 const fi = await ev<number>(`[...window.__r3.world.city.towers].sort((a, b) => b.height - a.height)[0].fnIndex`);
 await aim(`(() => { const t = w.city.towerOfFn(${fi}); return t.pos.clone().setY(t.height * 0.7); })()`);
@@ -100,6 +144,84 @@ check(Math.hypot(s.eye[0] - eye0[0], s.eye[1] - eye0[1], s.eye[2] - eye0[2]) > 2
 await aim(`(() => { const t = w.city.towerOfFn(${fiHit}); return t.pos.clone().setY(t.height * 0.6); })()`);
 await wait(600);
 await shot('03-vr-focus');
+
+step('WristOS: glance, poke, keys, ray');
+const watch = () =>
+  ev(`(() => {
+    const sc = window.__r3.world.engine.scene, V = sc.position.constructor, M = sc.matrix.constructor;
+    const Y = new V(-0.75, -0.1, 0.65).normalize();
+    const X = new V(-0.3, -0.75, -0.55); X.addScaledVector(Y, -X.dot(Y)).normalize();
+    const m = new M().makeBasis(X, Y, new V().crossVectors(X, Y)).setPosition(-0.02, 1.36, -0.26);
+    __xr.state.override = { left: Array.from(m.elements) };
+    __xr.state.pitch = -0.7;
+  })()`);
+const OS = `window.__r3.xr.os`;
+await ev(`${OS}.pinned = false`);
+await frames(4);
+check((await ev<number>(`${OS}.bright`)) < 0.5, 'screen dimmed while not looking at the wrist', await ev<number>(`${OS}.bright`));
+await watch();
+await frames(10);
+check((await ev<number>(`${OS}.bright`)) > 0.8, 'screen lights up when glancing at the wrist');
+check(await ev<boolean>(`!!window.__r3.world.engine.scene.getObjectByName('wristos-keys')`), 'glowing key labels on the keypad');
+await shot('02b-wristos-status');
+// poke the ▶ key with the right index fingertip: move the right controller so the tip hovers above it, then press
+const pokeAt = (keyId: string, lift: number) =>
+  ev(`(() => {
+    const sc = window.__r3.world.engine.scene, rig = sc.getObjectByName('xr-rig'), V = sc.position.constructor;
+    const L = sc.getObjectByName('glove-left'), R = sc.getObjectByName('glove-right');
+    const [x, z, , , top] = L.userData.keys['${keyId}'];
+    const wrist = L.getObjectByName('wrist');
+    wrist.updateWorldMatrix(true, false);
+    const key = wrist.localToWorld(new V(x, top + ${lift}, z));
+    const tip = R.getObjectByName('index-finger-tip').getWorldPosition(new V());
+    const grip = R.parent;
+    const m = grip.matrix.clone();
+    const d = rig.worldToLocal(key.clone()).sub(rig.worldToLocal(tip.clone()));
+    m.setPosition(new V().setFromMatrixPosition(m).add(d));
+    __xr.state.override.right = Array.from(m.elements);
+  })()`);
+const tab0 = await ev<number>(`${OS}.tab`);
+await pokeAt('right', 0.02);
+await frames(4);
+await pokeAt('right', 0.003);
+await frames(4);
+check((await ev<number>(`${OS}.tab`)) === tab0 + 1, 'poking ▶ with the fingertip switches to SELECT', await ev<number>(`${OS}.tab`));
+await pokeAt('right', 0.03);
+await frames(3);
+await shot('02c-wristos-select');
+// 1 opens the first caller / callee of the selection, « goes back
+const sel0 = await ev<number>(`window.__r3.sel`);
+await ev(`${OS}.press('1')`);
+await wait(500);
+await idle();
+const sel1 = await ev<number | null>(`window.__r3.sel`);
+check(sel1 !== null && sel1 !== sel0, 'key 1 opened the first listed function', { from: sel0, to: sel1 });
+await ev(`${OS}.press('back')`);
+await wait(500);
+await idle();
+check((await ev<number>(`window.__r3.sel`)) === sel0, '« went back in the history');
+// point the right ray at the NAV tab and pull the trigger
+await ev(`(() => {
+  const sc = window.__r3.world.engine.scene, rig = sc.getObjectByName('xr-rig'), V = sc.position.constructor, M = sc.matrix.constructor;
+  const scr = sc.getObjectByName('wristos-screen');
+  scr.updateWorldMatrix(true, false);
+  const w = scr.geometry.parameters.width, h = scr.geometry.parameters.height;
+  const u = (162 + 116 * 2 + 58) / 640, v = 1 - 29 / 500;
+  const target = rig.worldToLocal(scr.localToWorld(new V((u - 0.5) * w, (v - 0.5) * h, 0)));
+  const n = new V(0, 0, 1).transformDirection(scr.matrixWorld);
+  const from = target.clone().addScaledVector(n, 0.3).add(new V(0.12, -0.05, 0));
+  const m = new M().lookAt(from, target, new V(0, 1, 0)).setPosition(from);
+  __xr.state.override.right = Array.from(m.elements);
+})()`);
+await frames(6);
+check(await ev<boolean>(`${OS}.hovering`), 'the right ray points at a screen tab');
+await shot('02d-wristos-ray');
+await ev(`__xr.select('right')`);
+await frames(4);
+check((await ev<number>(`${OS}.tab`)) === 2, 'trigger on the NAV tab opens it', await ev<number>(`${OS}.tab`));
+await ev(`${OS}.press('b')`);
+await ev(`(() => { __xr.state.override = null; __xr.state.pitch = 0; })()`);
+await frames(4);
 
 step('A → core');
 await press('right', 4);

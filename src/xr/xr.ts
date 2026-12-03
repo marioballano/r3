@@ -4,6 +4,9 @@ import { globals } from '../shaders/common';
 import { audio } from '../audio/audio';
 import { hex } from '../types';
 import { TextPanel } from './panel';
+import { Gloves } from './hands/gloves';
+import { WristOS } from './wrist/os';
+import type { WristApp, WristCtx } from './wrist/tabs';
 import { EYE_HEIGHT } from '../scene/interior';
 
 /**
@@ -28,7 +31,7 @@ const WALK_STEP = 0.13;
 /** nominal eye-buffer size that screen-space line widths are measured against in the headset */
 const EYE_PX = 1400;
 
-export interface XRAppHooks {
+export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
   key(k: string): void;
   status(): { sel: number | null; seek: number | null; depth: number; ready: boolean };
@@ -63,6 +66,8 @@ THREE.ShaderMaterial.prototype.onBeforeCompile = function (this: THREE.ShaderMat
 
 // -------------------------------------------------------------------- helpers
 const UP = new THREE.Vector3(0, 1, 0);
+const FORWARD = new THREE.Vector3(0, 0, -1);
+const TIP = new THREE.Vector3();
 const yawOf = (q: THREE.Quaternion) => {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
   return Math.atan2(-f.x, -f.z);
@@ -106,19 +111,9 @@ function laserMesh() {
 
 function dotMesh() {
   const m = new THREE.Mesh(new THREE.RingGeometry(0.6, 1, 24), new THREE.MeshBasicMaterial({ color: 0xff2bd6, transparent: true, depthTest: false, side: THREE.DoubleSide, toneMapped: false }));
-  m.renderOrder = 1500;
+  m.renderOrder = 1700; // over the wrist screen (1600) too
   m.visible = false;
   return m;
-}
-
-function controllerModel() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.1, 6), new THREE.MeshBasicMaterial({ color: 0x00f0ff, wireframe: true, transparent: true, opacity: 0.6, toneMapped: false }));
-  body.rotation.x = -Math.PI / 2.6;
-  const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.008), new THREE.MeshBasicMaterial({ color: 0xff2bd6, toneMapped: false }));
-  tip.position.set(0, 0.012, -0.05);
-  g.add(body, tip);
-  return g;
 }
 
 // -------------------------------------------------------------------- XR mode
@@ -131,7 +126,14 @@ export class XRMode {
   private comfort = comfortSphere();
   private hands: Hand[] = [];
   private active = 1; // index into hands: the pointing controller
-  private wrist = new TextPanel(512, 400, 0.17);
+  /** the wrist computer on the left glove's keypad */
+  readonly os = new WristOS(() => this.wristCtx(), {
+    pulse: (side, v, ms) => {
+      const i = this.side(side);
+      if (i >= 0) this.pulse(i, v, ms);
+    },
+  });
+  private gloves = new Gloves();
   private tip = new TextPanel(640, 220, 1);
   private mode: Mode = 'vr';
   private scaleMode: Scale = 'life';
@@ -153,7 +155,6 @@ export class XRMode {
   private lastEye: THREE.Vector3 | null = null;
   private bar: HTMLElement | null = null;
   private tipKey = '';
-  private wristKey = '';
   private frame = 0;
 
   constructor(
@@ -176,31 +177,35 @@ export class XRMode {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const hand: Hand = { ctl, grip, source: null, laser: laserMesh(), dot: dotMesh(), pressed: [], snapArmed: true, flickArmed: true };
-      ctl.add(hand.laser);
+      // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
-      rig.add(ctl, grip, hand.dot);
+      hand.laser.name = `xr-laser-${i}`;
+      rig.add(ctl, grip, hand.dot, hand.laser);
       ctl.addEventListener('connected', (e) => {
         const src = (e as unknown as { data: XRInputSource }).data;
         hand.source = src;
         hand.laser.visible = src.targetRayMode === 'tracked-pointer';
-        if (src.gamepad) grip.add(controllerModel());
-        if (src.handedness === 'left' && src.gamepad) {
-          // wrist display: above the left controller, tilted towards the eyes
-          grip.add(this.wrist.mesh);
-          this.wrist.mesh.position.set(0, 0.085, 0.01);
-          this.wrist.mesh.rotation.x = -0.75;
-        }
+        if (src.handedness === 'left' && src.gamepad) this.os.mount(grip, false); // until the glove has loaded
+        if (src.gamepad && (src.handedness === 'left' || src.handedness === 'right')) this.gloves.attach(grip, src.handedness);
         if (src.handedness === 'right') this.active = i;
       });
       ctl.addEventListener('disconnected', () => {
+        if (hand.source?.handedness === 'left') this.os.setKeypad(null);
         hand.source = null;
         hand.laser.visible = false;
         hand.dot.visible = false;
+        this.gloves.detach(grip);
         grip.clear();
       });
       ctl.addEventListener('select', () => this.onSelect(i));
       this.hands.push(hand);
     }
+    this.gloves.onAttach = (grip, side) => {
+      if (side !== 'left') return;
+      const screen = this.gloves.marker(grip, 'wrist-screen');
+      this.os.mount(screen ?? grip, !!screen);
+      this.os.setKeypad(this.gloves.root(grip));
+    };
 
     this.engine.xr = { camera: head, before: (dt) => this.before(dt), after: (dt) => this.after(dt) };
     // we update the XR cameras ourselves (see cullingFrustum)
@@ -433,8 +438,12 @@ export class XRMode {
     }
     this.vig += ((this.follow || this.world.transitioning ? 1 : this.vel.length() > 0.5 * SPEED[this.scaleMode] * this.S ? 0.6 : 0) - this.vig) * Math.min(1, dt * 6);
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
+    this.hands.forEach((h, i) => this.gloves.update(dt, h.grip, h.source?.gamepad, i === this.active && !!h.source && !!this.world.hovered));
+    // WristOS: glance, pokes with the right index fingertip, screen refresh
+    const right = this.hands.find((h) => h.source?.handedness === 'right');
+    const tip = right && this.gloves.jointWorld(right.grip, 'index-finger-tip', TIP) ? TIP : null;
+    this.os.update(dt, this.headWorld(), tip);
     this.updatePointers();
-    if (this.frame % 8 === 0) this.updateWrist();
     this.renderer.xr.updateCamera(this.head);
     this.cullingFrustum();
   }
@@ -671,7 +680,12 @@ export class XRMode {
       const ray = (this.world.xrRay ??= new THREE.Ray());
       ray.origin.setFromMatrixPosition(h.ctl.matrixWorld);
       ray.direction.set(0, 0, -1).transformDirection(h.ctl.matrixWorld);
-    } else this.world.xrRay = null;
+      // on the wrist screen, the ray is WristOS's and the world doesn't pick through it
+      this.world.xrPickOff = this.os.ray(ray);
+    } else {
+      this.world.xrRay = null;
+      this.world.xrPickOff = this.os.ray(null);
+    }
   }
 
   private cycleScale() {
@@ -680,11 +694,12 @@ export class XRMode {
     this.follow = false;
     this.setScale(next);
     audio.blip(next === 'life' ? 440 : next === 'giant' ? 660 : 880, 0.1, 'triangle', 0.05);
-    this.wristKey = '';
   }
 
   private onSelect(i: number) {
     if (!this.hands[i]?.source) return;
+    // pointing at the wrist screen: press what the ray is on
+    if (i === this.active && this.os.click()) return this.pulse(i, 0.25, 15);
     if (i !== this.active) {
       // first press of the other hand just takes over pointing
       this.active = i;
@@ -694,6 +709,7 @@ export class XRMode {
       ray.direction.set(0, 0, -1).transformDirection(this.hands[i].ctl.matrixWorld);
     }
     this.pulse(i, 0.4, 25);
+    this.gloves.select(this.hands[i].grip);
     this.world.xrSelect();
   }
 
@@ -705,15 +721,24 @@ export class XRMode {
   // ------------------------------------------------------------------ visuals
   private updatePointers() {
     const eye = this.headWorld();
-    const hit = this.world.hitPoint;
+    // the ray on the wrist screen ends there
+    const hit = this.os.rayPoint ?? this.world.hitPoint;
     const pick = this.world.hovered;
     this.hands.forEach((h, i) => {
       const on = i === this.active && !!h.source;
       const mat = h.laser.material as THREE.MeshBasicMaterial;
       mat.opacity = on ? 0.8 : 0.22;
-      mat.color.set(on && pick ? 0xff2bd6 : 0x00f0ff);
-      const origin = new THREE.Vector3().setFromMatrixPosition(h.ctl.matrixWorld);
-      h.laser.scale.z = on && hit ? origin.distanceTo(hit) / this.S : 6;
+      mat.color.set(on && (pick || this.os.hovering) ? 0xff2bd6 : 0x00f0ff);
+      // from the knuckle lens (or the controller) to the hit, or 6 m along the aim ray
+      const start = new THREE.Vector3();
+      if (!this.gloves.emitter(h.grip, start)) start.setFromMatrixPosition(h.ctl.matrixWorld);
+      const end = on && hit ? hit.clone() : start.clone().addScaledVector(new THREE.Vector3(0, 0, -1).transformDirection(h.ctl.matrixWorld), 6 * this.S);
+      this.rig.worldToLocal(start);
+      this.rig.worldToLocal(end);
+      const dir = end.sub(start);
+      h.laser.position.copy(start);
+      h.laser.scale.z = Math.max(1e-4, dir.length());
+      h.laser.quaternion.setFromUnitVectors(FORWARD, dir.normalize());
       h.dot.visible = on && !!hit;
       if (on && hit) {
         h.dot.position.copy(this.rig.worldToLocal(hit.clone()));
@@ -761,47 +786,24 @@ export class XRMode {
     return null;
   }
 
-  private updateWrist() {
+  /** What WristOS shows: the app's state, plus the actions it can take. */
+  private wristCtx(): WristCtx {
     const st = this.app.status();
-    const m = this.world.model;
-    const view = { city: 'CITY', constellation: 'CONSTELLATION', function: 'CORE', interior: 'BUILDING' }[this.world.view];
-    const scale = { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode];
-    const f = m && st.sel !== null ? m.fns[st.sel] : null;
-    const file = this.world.info?.path?.split('/').pop() ?? '';
     const w = this.world;
     const walking = w.rig.mode === 'walk';
     const inside = walking && w.view === 'interior';
-    const room = inside ? w.room : null;
-    const help = !walking
-      ? [
-          '!trigger  select · 2× dive in',
-          '!A core  B back  X graph  Y scale',
-          '!L stick fly · grip boost',
-          '!R stick turn · rise / sink',
-          w.view === 'function' ? '!R grip + flick  walk the flow' : '!L click depth  R click overview',
-          w.view === 'city' ? '!R grip + A  walk the streets' : '',
-        ]
-      : [
-          '!L stick walk · grip run',
-          room?.zeroGravity ? '!R stick turn · rise / sink' : '!R stick turn',
-          inside ? '!A take the exit you face' : '!walk through a lit arch to enter',
-          inside ? '!B back to the street' : '!A enter the door in front',
-          inside ? '' : '!B or R grip + A  back to orbit',
-        ];
-    const lines = [
-      `~r3 // ${view}`,
-      `${file}`,
-      room ? `#${m?.fns[room.plan.fi]?.name ?? ''}` : f ? `#${f.name}` : 'no selection',
-      room ? `floor ${room.floor} · ${room.block === room.plan.entry ? 'entry block' : 'basic block'}`
-        : f ? `size ${f.size} · ${f.nbbs} blocks · ▲${m!.callers(st.sel!).length} ▼${m!.callees(st.sel!).length}` : '',
-      room ? `@${hex(room.block.addr)}` : st.seek !== null ? `@${hex(st.seek)}` : '',
-      walking ? '~ON FOOT' : `~${scale}`,
-      '',
-      ...help,
-    ];
-    const k = lines.join('\n');
-    if (k === this.wristKey) return;
-    this.wristKey = k;
-    this.wrist.draw(lines);
+    const room = inside && w.room ? w.room : null;
+    return {
+      view: w.view,
+      scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
+      walking,
+      inside,
+      room: room ? { fi: room.plan.fi, floor: room.floor, entry: room.block === room.plan.entry, addr: room.block.addr, zeroGravity: !!room.zeroGravity } : null,
+      model: w.model,
+      file: w.info?.path?.split('/').pop() ?? '',
+      sel: st.sel,
+      seek: st.seek,
+      app: this.app,
+    };
   }
 }

@@ -1,0 +1,224 @@
+import * as THREE from 'three';
+
+/**
+ * WristOS's screen: a canvas on a plane, drawn in r3's HUD style (dark glass, cyan frame, magenta
+ * corner brackets). A frame is a tab bar, rows and a footer; tabs and selectable rows leave hit
+ * regions behind so the ray can point at them.
+ */
+
+export type RowStyle = 'title' | 'addr' | 'body' | 'dim' | 'group' | 'item';
+
+export interface Row {
+  text: string;
+  style: RowStyle;
+  /** item number shown in its badge (1-9) */
+  num?: number;
+  /** the keypad cursor is on it */
+  cursor?: boolean;
+  /** hit-region id, for the ray */
+  hit?: string;
+  /** dimmed right-hand note (e.g. an address) */
+  note?: string;
+}
+
+export interface Frame {
+  tabs: string[];
+  tab: number;
+  rows: Row[];
+  footer: string;
+  /** hit id under the ray */
+  hover: string | null;
+}
+
+interface Region {
+  id: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+const W = 640;
+const H = 500;
+const MONO = '"JetBrains Mono", monospace';
+
+export class Screen {
+  readonly mesh: THREE.Mesh;
+  /** height / width */
+  readonly aspect = H / W;
+  private canvas = document.createElement('canvas');
+  private g: CanvasRenderingContext2D;
+  private tex: THREE.CanvasTexture;
+  private regions: Region[] = [];
+
+  constructor(metres: number) {
+    this.canvas.width = W;
+    this.canvas.height = H;
+    this.g = this.canvas.getContext('2d')!;
+    this.tex = new THREE.CanvasTexture(this.canvas);
+    this.tex.colorSpace = THREE.SRGBColorSpace;
+    this.tex.anisotropy = 4;
+    const mat = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(metres, metres * this.aspect), mat);
+    this.mesh.name = 'wristos-screen';
+    this.mesh.renderOrder = 1600;
+    this.mesh.frustumCulled = false;
+  }
+
+  get material() {
+    return this.mesh.material as THREE.MeshBasicMaterial;
+  }
+
+  /** The hit region at a uv on the plane, if any. */
+  hit(uv: THREE.Vector2): string | null {
+    const x = uv.x * W;
+    const y = (1 - uv.y) * H;
+    return this.regions.find((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1)?.id ?? null;
+  }
+
+  private glass(h: number) {
+    const g = this.g;
+    g.fillStyle = 'rgba(10, 4, 26, 0.86)';
+    g.fillRect(0, 0, W, h);
+    g.strokeStyle = 'rgba(0, 240, 255, 0.45)';
+    g.lineWidth = 2;
+    g.strokeRect(1, 1, W - 2, h - 2);
+    g.strokeStyle = '#ff2bd6';
+    g.lineWidth = 4;
+    const c = Math.min(32, h * 0.3);
+    for (const [x, y, dx, dy] of [
+      [2, 2, 1, 1],
+      [W - 2, 2, -1, 1],
+      [2, h - 2, 1, -1],
+      [W - 2, h - 2, -1, -1],
+    ]) {
+      g.beginPath();
+      g.moveTo(x, y + dy * c);
+      g.lineTo(x, y);
+      g.lineTo(x + dx * c, y);
+      g.stroke();
+    }
+  }
+
+  private text(s: string, x: number, y: number, font: string, color: string, glow = 'transparent', max?: number) {
+    const g = this.g;
+    g.font = font;
+    g.fillStyle = color;
+    g.shadowColor = glow;
+    g.shadowBlur = glow === 'transparent' ? 0 : 8;
+    g.fillText(s, x, y, max);
+    g.shadowBlur = 0;
+  }
+
+  /** The full screen. */
+  draw(f: Frame) {
+    const g = this.g;
+    this.regions = [];
+    g.clearRect(0, 0, W, H);
+    this.glass(H);
+    g.textBaseline = 'middle';
+
+    // tab bar: logo, then the tabs
+    const barH = 58;
+    this.text('WRIST', 22, barH / 2 - 9, `800 17px Orbitron, sans-serif`, '#ff2bd6', 'rgba(255,43,214,0.9)');
+    this.text('OS', 22, barH / 2 + 10, `800 17px Orbitron, sans-serif`, '#00f0ff', 'rgba(0,240,255,0.8)');
+    const tw = 116;
+    const tx0 = W - 14 - tw * f.tabs.length;
+    f.tabs.forEach((t, i) => {
+      const x0 = tx0 + i * tw;
+      const id = `tab:${i}`;
+      const on = i === f.tab;
+      if (on) {
+        g.fillStyle = 'rgba(0, 240, 255, 0.85)';
+        g.fillRect(x0 + 3, 10, tw - 6, barH - 20);
+      } else if (f.hover === id) {
+        g.strokeStyle = '#ff2bd6';
+        g.lineWidth = 2;
+        g.strokeRect(x0 + 4, 11, tw - 8, barH - 22);
+      }
+      g.textAlign = 'center';
+      this.text(t, x0 + tw / 2, barH / 2 + 1, `700 15px Orbitron, sans-serif`, on ? '#0a041a' : f.hover === id ? '#ff2bd6' : '#7fdfff');
+      g.textAlign = 'left';
+      this.regions.push({ id, x0, y0: 0, x1: x0 + tw, y1: barH });
+    });
+    g.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(14, barH + 0.5);
+    g.lineTo(W - 14, barH + 0.5);
+    g.stroke();
+
+    // rows
+    const pad = 26;
+    const footY = H - 30;
+    let y = barH + 14;
+    for (const r of f.rows) {
+      const h = r.style === 'title' ? 34 : r.style === 'addr' ? 28 : r.style === 'group' ? 26 : r.style === 'item' ? 30 : 25;
+      if (y + h > footY - 6) break;
+      const cy = y + h / 2;
+      if (r.style === 'item') {
+        const hov = !!r.hit && f.hover === r.hit;
+        if (r.cursor || hov) {
+          g.fillStyle = r.cursor ? 'rgba(0, 240, 255, 0.16)' : 'rgba(255, 43, 214, 0.12)';
+          g.fillRect(pad - 10, y + 1, W - pad * 2 + 20, h - 2);
+          g.fillStyle = r.cursor ? '#00f0ff' : '#ff2bd6';
+          g.fillRect(pad - 10, y + 1, 4, h - 2);
+        }
+        if (r.num !== undefined) {
+          g.strokeStyle = hov ? '#ff2bd6' : '#00f0ff';
+          g.lineWidth = 1.5;
+          g.strokeRect(pad + 0.5, cy - 10.5, 22, 21);
+          g.textAlign = 'center';
+          this.text(String(r.num), pad + 11.5, cy + 1, `700 14px Orbitron, sans-serif`, '#00f0ff');
+          g.textAlign = 'left';
+        }
+        const tx = pad + 34;
+        if (r.note) {
+          g.textAlign = 'right';
+          this.text(r.note, W - pad, cy, `500 15px ${MONO}`, '#8f7fc4');
+          g.textAlign = 'left';
+        }
+        this.text(r.text, tx, cy, `500 18px ${MONO}`, r.cursor ? '#ffffff' : '#dff8ff', 'rgba(0,240,255,0.35)', W - pad - tx - (r.note ? 150 : 0));
+        if (r.hit) this.regions.push({ id: r.hit, x0: pad - 10, y0: y, x1: W - pad + 10, y1: y + h });
+      } else if (r.style === 'title') {
+        this.text(r.text, pad, cy, `600 23px ${MONO}`, '#ffffff', 'rgba(255,43,214,0.9)', W - pad * 2);
+      } else if (r.style === 'addr') {
+        this.text(r.text, pad, cy, `500 20px ${MONO}`, '#fff200', 'rgba(255,242,0,0.6)', W - pad * 2);
+      } else if (r.style === 'group') {
+        this.text(r.text, pad, cy + 2, `700 13px Orbitron, sans-serif`, '#b08aff', 'rgba(138,61,255,0.7)', W - pad * 2);
+      } else if (r.style === 'dim') {
+        this.text(r.text, pad, cy, `500 15px ${MONO}`, '#8f7fc4', 'transparent', W - pad * 2);
+      } else {
+        this.text(r.text, pad, cy, `500 18px ${MONO}`, '#dff8ff', 'rgba(0,240,255,0.35)', W - pad * 2);
+      }
+      y += h;
+    }
+
+    // footer
+    g.strokeStyle = 'rgba(0, 240, 255, 0.25)';
+    g.beginPath();
+    g.moveTo(14, footY - 6.5);
+    g.lineTo(W - 14, footY - 6.5);
+    g.stroke();
+    this.text(f.footer, pad, footY + 10, `500 13px ${MONO}`, '#8f7fc4', 'transparent', W - pad * 2);
+    this.tex.needsUpdate = true;
+  }
+
+  /** Dimmed: a single status strip along the top (the rest stays clear). */
+  drawMini(line: string) {
+    const g = this.g;
+    this.regions = [];
+    g.clearRect(0, 0, W, H);
+    this.glass(52);
+    g.textBaseline = 'middle';
+    this.text('WRIST OS', 22, 27, `800 14px Orbitron, sans-serif`, '#ff2bd6', 'rgba(255,43,214,0.8)');
+    this.text(line, 128, 27, `500 17px ${MONO}`, '#dff8ff', 'rgba(0,240,255,0.35)', W - 150);
+    this.tex.needsUpdate = true;
+  }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.material.dispose();
+    this.tex.dispose();
+  }
+}
