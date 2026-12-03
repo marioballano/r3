@@ -15,10 +15,14 @@ const WALK_SPEED = 6;
 const SPRINT_SPEED = 16;
 const JUMP_SPEED = 8.9;
 const JUMP_GRAVITY = 29;
+/** orbit's WASD speed, per unit of distance to the orbit target: fast far out, gentle up close */
+const ORBIT_MOVE_RATE = 0.7;
+const ORBIT_MOVE_MIN = 6;
+const ORBIT_MOVE_MAX = 900;
 
 /**
  * Camera rig:
- *  - orbit: OrbitControls + authored flights that arc over the skyline
+ *  - orbit: OrbitControls + authored flights that arc over the skyline; WASD / QE glide the view
  *  - drone: free flight (WASD / QE / Shift, mouse-look via pointer lock or drag)
  *  - walk: first-person ground movement and wall collisions
  */
@@ -85,8 +89,15 @@ export class CameraRig {
     private canvas: HTMLCanvasElement,
   ) {
     window.addEventListener('keydown', (e) => {
-      if (this.inputPaused || this.mode === 'orbit' || this.typing(e) || e.defaultPrevented) return;
+      if (this.inputPaused || this.typing(e) || e.defaultPrevented) return;
       const k = e.key.toLowerCase();
+      if (this.mode === 'orbit') {
+        if (this.engine.controls.enabled && ['w', 'a', 's', 'd', 'q', 'e', 'shift'].includes(k)) {
+          this.keys.add(k);
+          e.preventDefault();
+        }
+        return;
+      }
       if (this.mode === 'walk' && k === ' ') {
         if (this.corridorSpeed() === undefined) {
           if (this.floating) this.keys.add(' ');
@@ -268,6 +279,7 @@ export class CameraRig {
       else this.unlock();
     } else {
       this.unlock();
+      this.vel.set(0, 0, 0);
       const dir = new THREE.Vector3();
       cam.getWorldDirection(dir);
       ctl.target.copy(cam.position).addScaledVector(dir, 40);
@@ -348,6 +360,7 @@ export class CameraRig {
   update(dt: number) {
     const cam = this.engine.camera;
     if (this.mode === 'orbit') {
+      this.orbitGlide(dt);
       this.engine.controls.update(dt);
       if (cam.position.y < this.minY) cam.position.y = this.minY;
       return;
@@ -440,6 +453,48 @@ export class CameraRig {
     const cycle = this.stepPhase * Math.PI;
     cam.rotation.set(this.pitch - Math.cos(cycle * 2) * 0.009 * sway, this.yaw, Math.sin(cycle) * 0.007 * sway, 'YXZ');
     if (this.vel.lengthSq() > 1) this.engine.touch();
+  }
+
+  /**
+   * WASD / QE in orbit: slide the camera and the orbit target together, so letting go
+   * leaves you orbiting whatever is now in front of you.
+   */
+  private orbitGlide(dt: number) {
+    const ctl = this.engine.controls;
+    const cam = this.engine.camera;
+    const k = this.keys;
+    if (this.flying || this.inputPaused || !ctl.enabled) {
+      this.vel.set(0, 0, 0);
+      return;
+    }
+    const want = new THREE.Vector3();
+    if (k.size) {
+      const fwd = cam.getWorldDirection(new THREE.Vector3()).setY(0);
+      // looking straight down: "forward" is the top of the screen
+      if (fwd.lengthSq() < 1e-6) fwd.set(0, 1, 0).applyQuaternion(cam.quaternion).setY(0);
+      fwd.normalize();
+      const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+      if (k.has('w')) want.add(fwd);
+      if (k.has('s')) want.sub(fwd);
+      if (k.has('d')) want.add(right);
+      if (k.has('a')) want.sub(right);
+      if (k.has('e')) want.y += 1;
+      if (k.has('q')) want.y -= 1;
+      if (want.lengthSq() > 0) {
+        const speed = THREE.MathUtils.clamp(cam.position.distanceTo(ctl.target) * ORBIT_MOVE_RATE, ORBIT_MOVE_MIN, ORBIT_MOVE_MAX);
+        want.normalize().multiplyScalar(speed * (k.has('shift') ? 3 : 1));
+      }
+    }
+    this.vel.lerp(want, 1 - Math.exp(-dt * 8));
+    if (this.vel.lengthSq() < 1e-4) {
+      this.vel.set(0, 0, 0);
+      return;
+    }
+    const before = cam.position.clone();
+    cam.position.addScaledVector(this.vel, dt);
+    this.collide(cam.position);
+    ctl.target.add(cam.position.clone().sub(before));
+    this.engine.touch();
   }
 
   /** Smooth flight; long hops arc up over the skyline instead of cutting through it. */
