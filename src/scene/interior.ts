@@ -99,14 +99,13 @@ export interface RoomExit {
   light: THREE.MeshBasicMaterial;
   color: THREE.Color;
   frame: THREE.Group;
-  destination: { plan: InteriorPlan; block: Block; doorway?: RoomDoorway; slide?: boolean } | null;
+  destination: { plan: InteriorPlan; block: Block; doorway?: RoomArrival['doorway'] } | null;
 }
 
 export type RoomDoorway = Pick<RoomExit, 'x' | 'y' | 'z' | 'nx' | 'nz' | 'radius'>;
 
 export interface RoomArrival {
-  doorway?: RoomDoorway;
-  slide?: boolean;
+  doorway?: RoomDoorway & Pick<RoomExit, 'color' | 'slide' | 'elevator'>;
   pose?: { pos: THREE.Vector3; target: THREE.Vector3 };
 }
 

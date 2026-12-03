@@ -51,6 +51,7 @@ export class Palette {
   private sel = 0;
   isOpen = false;
   source: (q: string) => PaletteItem[] = () => [];
+  onToggle: () => void = () => {};
 
   constructor(root: HTMLElement) {
     this.input = h('input', { class: 'pal-in', spellcheck: 'false', placeholder: 'search functions, strings, imports, sections, symbols, flags, addresses, commands…' });
@@ -78,10 +79,11 @@ export class Palette {
   open(prefill = '') {
     this.isOpen = true;
     this.el.classList.remove('hidden');
+    this.onToggle();
     this.input.value = prefill;
     this.items = this.source('');
     this.refresh();
-    requestAnimationFrame(() => this.input.focus());
+    this.input.focus();
     audio.blip(1200, 0.05, 'triangle', 0.04);
   }
 
@@ -89,6 +91,7 @@ export class Palette {
     this.isOpen = false;
     this.el.classList.add('hidden');
     this.input.blur();
+    this.onToggle();
   }
 
   private refresh() {

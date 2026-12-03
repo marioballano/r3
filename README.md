@@ -92,13 +92,14 @@ shortcuts, updating WASM, and integration checks.
 - Click a node to re-centre (nodes that persist glide to their new place).
 - Double-click a node to dive into its core.
 
-**Core (`Enter` / double-click).** The function's control-flow graph:
+**Core (`V` / double-click).** The function's control-flow graph:
 
 - Flow-walk: `↓` follows the fall-through, `→` the taken branch (repeat to cycle through cases), `↑` goes to a predecessor and `←` steps back.
 - `J`/`K` step one instruction at a time.
 - Double-click a `call` to follow it into the callee.
+- Press `Enter` on a selected block to visit its room on foot.
 
-**Buildings (`G` from the city).** The camera descends to the selected tower or the binary's entry point and the streets open up for walking. Move the mouse to look. Every street entrance has a function nameplate. Look through the open doorway into the entry room, and look up to see `pdsf` strings written across nearby building facades.
+**Buildings (`G` for Walk).** The camera descends near the selected tower or the binary's entry point and stops a few steps back from the entrance. Move the mouse to look, and click the scene to capture it. Footsteps follow your movement, and the camera sways gently as you walk. The system's reduced-motion setting turns off the sway. Every street entrance has a function nameplate. Look through the open doorway into the entry room, and look up to see `pdsf` strings written across nearby building facades.
 
 - Each room is a basic block. Green doors take the true branch, red doors take the false branch, and a blue door follows a single successor. Floor numbers count the fewest edges from the entry block. Doors for jumps to lower addresses use sliding elevators. Switch cases show their decimal value and any printable ASCII character. In spherical rooms they use circular openings.
 - Solid room and corridor walls leave the sightline open through doorways. Street and return doors have rounded arches, and the entry arch looks out onto the live street. Before entering a branch corridor, you can see its floor, walls and rails beside a glowing `pdsb` excerpt from the destination block.
@@ -127,30 +128,34 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 
 ## Controls
 
+The switcher at the bottom shows the current view and lets you jump directly to City, Walk, Call graph, or Core. Call graph and Core use the current function. In Walk, a nearby entrance takes priority. The Room map button becomes available inside a building. If you request another view during a transition, the latest destination opens when the transition finishes.
+
 | Input | Action |
 |---|---|
 | drag / wheel / right-drag | orbit / zoom to cursor / pan |
 | click tower · relay | select → focus call graph + Inspector |
-| double-click / `Enter` | dive into the control-flow core |
-| `C` | call-graph constellation |
+| `O` | return to City orbit |
+| `G` | walk the city near the current function or leave a building for the street |
+| `C` | open the call-graph constellation |
+| `V` | open the control-flow core |
+| double-click / `Enter` | City or Call graph: open Core. In Core, `Enter` visits the selected block’s room |
 | `1` `2` `3` | focus depth |
 | `↓ → ↑ ←`, `J` `K` | core: walk the control flow / step instructions |
 | `Ctrl K`, `/` | search everything |
-| `F` | drone flight |
-| `G` | walk the city or return to orbit |
+| `F` | toggle drone flight in City or either graph. From a building or the room map, fly out to City |
 | `WASD` or `↑ ↓`, `Shift` + `WASD` or arrows, `Space` | walk, sprint, jump |
-| `← →` then `E` | choose and take a room exit without walking to it |
-| `Tab` / `Shift Tab` | city: refresh open binaries and focus the next or previous city |
+| `E` or `Enter` on foot | enter a nearby building or take the room exit you face. `← →` selects a room exit |
+| `Tab` / `Shift Tab` | City or street: switch to the next or previous open binary |
 | `Tab` / `Shift Tab`, `Space` | room: cycle calls, clear selection, and follow the selected function |
 | `M`, `Backspace`, `X` | open or close the building map, go back a room, exit to the street |
 | `[` / `]` | page through a long block summary |
 | `I` | Inspector |
 | `:`, `~` or `` ` `` | open the drop-down r2 console |
-| `Alt ←` / `Alt →`, `Backspace` | back / forward |
+| `Alt ←` / `Alt →`, `Backspace` | history back / forward. In a building, `Backspace` retraces your route |
 | `T` · `H` | cinematic tour · overview |
 | `?` · `F1` | summon or dismiss r2clippy · show controls |
 | `!` | open or close the Ask Clippy prompt |
-| `Esc` | close the console or back out (core/constellation → city, clear focus) |
+| `Esc` | close a panel or return to the previous view mode. Function selections within a view are skipped. The browser may release the mouse on the first press |
 
 ### The shell
 
@@ -208,14 +213,14 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | Controller | Action |
 |---|---|
 | trigger (either hand) | select what the ray points at; press twice quickly to dive into the core / follow a call |
-| A · B | dive into the core · back out (like `Enter` · `Esc`) |
+| A · B | open Core or visit the selected block's room · return to the previous view (like `Enter` · `Esc`) |
 | X · Y | call-graph constellation · world scale: life size → giant ×12 → tabletop |
 | left stick (+ grip to boost) | fly where you look |
 | right stick | snap turn 30° · rise / sink |
 | right grip + right-stick flick | core: walk the control flow (↓ fall-through, → taken, ↑ predecessor, ← back) |
-| right grip + A | city: walk the streets (like `G`), and back to orbit |
+| right grip + A | walk the streets (like `G`), and back to orbit from the street |
 | on foot: left stick (+ grip to run) | walk where you look; walk through a lit arch to enter its building |
-| on foot: A · B | enter the door in front, or take the room exit you face · back to the street, then back to orbit |
+| on foot: A · B | enter the door in front or take the room exit you face · return to the previous view |
 | left stick click · right stick click | focus depth 1/2/3 · overview |
 
 Your hands are late-80s data gloves: a VPL-style perforated black glove with neon fibre-optic strips, and a

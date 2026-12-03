@@ -1,0 +1,233 @@
+// With npm run dev:
+// cc -g -O0 r3c/tests/fixture.c -o /tmp/r3-navigation-fixture
+// npx tsx scripts/viewtest.ts /tmp/r3-navigation-fixture
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+
+const bin = process.argv[2] ?? '/tmp/r3-navigation-fixture';
+const screenshot = process.argv[3];
+const url = process.env.R3_URL ?? 'http://127.0.0.1:5173';
+const browser = await chromium.launch({
+  channel: process.env.R3_CHROME_CHANNEL,
+  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+});
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+await page.addInitScript({ path: new URL('./xrmock.js', import.meta.url).pathname });
+const errors: string[] = [];
+page.on('pageerror', (error) => errors.push(error.message));
+page.on('console', (message) => {
+  if (message.type() === 'error' && message.text().includes('THREE.WebGLProgram')) errors.push(message.text());
+});
+
+const app = 'window.__r3';
+const world = `${app}.world`;
+const waitFor = (expression: string) => page.waitForFunction(expression, undefined, { timeout: 20_000 });
+const press = (key: string) => page.keyboard.press(key);
+const view = (name: string, mode = 'orbit', map = false) => waitFor(
+  `!${app}.busy && !${world}.rig.flying && ${world}.view === '${name}' && ${world}.rig.mode === '${mode}' && ${world}.roomMap === ${map}`,
+);
+const button = (label: string) => page.getByRole('group', { name: 'Switch view' }).getByRole('button', { name: label, exact: true });
+const controller = async (hand: string, key: number, grip = false) => {
+  const frame = await page.evaluate<number>(`(() => {
+    __xr.button('${hand}', 1, ${grip});
+    __xr.button('${hand}', ${key}, true);
+    return __xr.frames;
+  })()`);
+  await waitFor(`__xr.frames >= ${frame + 3}`);
+  await page.evaluate(`__xr.button('${hand}', ${key}, false); __xr.button('${hand}', 1, false)`);
+  await waitFor(`__xr.frames >= ${frame + 6}`);
+};
+
+try {
+  await page.goto(`${url}/?open=${encodeURIComponent(bin)}`);
+  await page.getByRole('button', { name: 'JACK IN' }).click();
+  await waitFor(`${app}.ready`);
+  await view('city');
+  assert.ok(await page.locator('.binary-keys').isVisible());
+
+  await press('Control+k');
+  await page.locator('.pal-in').fill('f: decode');
+  await press('Enter');
+  await view('city');
+  const fi = await page.evaluate<number>(`${app}.sel`);
+  assert.match(await page.evaluate<string>(`${app}.model.fns[${fi}].name`), /decode/);
+
+  await button('Walk').click();
+  await view('city', 'walk');
+  assert.ok(await page.locator('.binary-keys').isVisible());
+  assert.equal(await button('Walk').getAttribute('aria-pressed'), 'true');
+  const distance = await page.evaluate<number>(`(() => {
+    const w = ${world}, tower = w.city.towerOfFn(${fi});
+    return w.engine.camera.position.z - tower.pos.z - tower.width / 2;
+  })()`);
+  assert.ok(distance >= 2.8 && distance < 4, `street start: ${distance} from the doorway`);
+
+  await page.evaluate(`(async () => {
+    const { audio } = await import('/src/audio/audio.ts');
+    window.__steps = 0;
+    const play = audio.footstep.bind(audio);
+    audio.footstep = (sprinting) => { window.__steps++; play(sprinting); };
+  })()`);
+  await page.keyboard.down('d');
+  await waitFor(`window.__steps > 0 && Math.abs(${world}.engine.camera.rotation.z) > 0.001`);
+  await page.keyboard.up('d');
+  await waitFor(`Math.abs(${world}.engine.camera.rotation.z) < 0.0001`);
+  const stoppedSteps = await page.evaluate<number>('window.__steps');
+  await page.waitForTimeout(550);
+  assert.equal(await page.evaluate<number>('window.__steps'), stoppedSteps);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const steps = await page.evaluate<number>('window.__steps');
+  await page.keyboard.down('a');
+  await waitFor(`window.__steps > ${steps}`);
+  assert.equal(await page.evaluate<number>(`${world}.engine.camera.rotation.z`), 0);
+  await page.keyboard.up('a');
+
+  await press('Control+k');
+  await waitFor(`${app}.palette.isOpen && ${world}.rig.inputPaused && !document.pointerLockElement`);
+  await press('Escape');
+  await waitFor(`!${app}.palette.isOpen && !${world}.rig.inputPaused`);
+  await press('c');
+  await view('constellation');
+  assert.equal(await page.locator('.binary-keys').isVisible(), false);
+  await press('Alt+ArrowLeft');
+  await view('city', 'walk');
+  await press('Alt+ArrowRight');
+  await view('constellation');
+  await press('c');
+  await view('constellation');
+  await button('Core').click();
+  await view('function');
+  assert.equal(await button('Room map').isEnabled(), false);
+  const entry = await page.evaluate<number>(`${app}.seek`);
+  await press('ArrowDown');
+  await view('function');
+  const block = await page.evaluate<number>(`${app}.seek`);
+  assert.notEqual(block, entry);
+  await press('c');
+  await view('constellation');
+  await press('v');
+  await view('function');
+  assert.equal(await page.evaluate<number>(`${app}.seek`), block);
+
+  await press('Enter');
+  await view('interior', 'walk');
+  assert.equal(await page.evaluate<number>(`${world}.room.block.addr`), block);
+  await press('m');
+  await view('function', 'orbit', true);
+  assert.equal(await button('Room map').getAttribute('aria-pressed'), 'true');
+  await press('Escape');
+  await view('interior', 'walk');
+  await press('m');
+  await view('function', 'orbit', true);
+  await press('v');
+  await view('function');
+  assert.equal(await page.evaluate<number>(`${app}.seek`), block);
+  await press('Escape');
+  await view('function', 'orbit', true);
+  await press('Escape');
+  await view('interior', 'walk');
+  await press('Escape');
+  await view('function');
+  assert.equal(await page.evaluate<number>(`${app}.seek`), block);
+  await press('Escape');
+  await view('constellation');
+  await press('v');
+  await view('function');
+  await press('Enter');
+  await view('interior', 'walk');
+  await press('x');
+  await view('city', 'walk');
+  await press('f');
+  await view('city', 'drone');
+  await page.evaluate('if (document.pointerLockElement) document.exitPointerLock()');
+  await waitFor('!document.pointerLockElement');
+  await press('Escape');
+  await view('city', 'walk');
+  await press('o');
+  await view('city');
+
+  await press('c');
+  await waitFor(`${world}.transitioning`);
+  await press('g');
+  await press('v');
+  await view('function');
+  await press('g');
+  await view('city', 'walk');
+  // Take an automatic passage from the street using the real movement keys.
+  await page.keyboard.down('w');
+  await waitFor(`${world}.room !== null`);
+  await page.keyboard.up('w');
+  await view('interior', 'walk');
+  console.log('Checking corridor continuity through a room doorway.');
+  await page.evaluate(`(() => {
+    const w = ${world};
+    const exit = w.room.exits.find((candidate) => candidate.edge);
+    const { route } = w.roomCorridors.get(exit);
+    window.__corridor = route;
+    window.__corridorSource = w.room.block.addr;
+    window.__shell = route.group.getObjectByName('Corridor shell');
+    window.__arrows = route.group.getObjectByName('Corridor direction chevrons');
+    const { eye, outward } = route.start;
+    w.rig.place(eye.clone().addScaledVector(outward, -2.7), eye);
+  })()`);
+  assert.ok(await page.evaluate(`__shell.geometry.index.count > 0 && __arrows.geometry.attributes.position.count > 0`));
+  if (screenshot) await page.screenshot({ path: `${screenshot}-room.png` });
+  await page.keyboard.down('w');
+  await waitFor(`${world}.inCorridor && ${world}.passage.route.travelled > 0.9`);
+  await page.keyboard.up('w');
+  assert.ok(await page.evaluate(`(() => {
+    const route = ${world}.passage.route;
+    return route === __corridor && route.group.visible
+      && route.group.getObjectByName('Corridor shell') === __shell
+      && route.group.getObjectByName('Corridor direction chevrons') === __arrows;
+  })()`));
+  if (screenshot) await page.screenshot({ path: `${screenshot}-crossing.png` });
+  await page.keyboard.down('s');
+  await waitFor(`!${world}.inCorridor`);
+  await page.keyboard.up('s');
+  await view('interior', 'walk');
+  assert.ok(await page.evaluate(`${world}.room.block.addr === __corridorSource && __corridor.group.visible`));
+
+  await page.keyboard.down('w');
+  await waitFor(`${world}.room.block.addr !== __corridorSource`);
+  await page.keyboard.up('w');
+  await view('interior', 'walk');
+  assert.ok(await page.evaluate(`(() => {
+    const w = ${world};
+    const { route } = w.roomCorridors.get(w.room.exits.at(-1));
+    const a = __shell.geometry.attributes.position.array;
+    const b = route.group.getObjectByName('Corridor shell').geometry.attributes.position.array;
+    return route.reverse && a.length === b.length && a.every((coordinate, i) => coordinate === b[i]);
+  })()`));
+  await press('o');
+  await view('city');
+
+  await page.getByRole('button', { name: 'ENTER VR' }).click();
+  await waitFor(`${world}.engine.presenting && __xr.frames > 8`);
+  await controller('right', 4, true);
+  await view('city', 'walk');
+  const headsetSteps = await page.evaluate<number>('window.__steps');
+  await page.evaluate(`__xr.stick('left', 1, 0)`);
+  await waitFor(`window.__steps > ${headsetSteps}`);
+  await page.evaluate(`__xr.stick('left', 0, 0)`);
+  await controller('left', 4);
+  await view('constellation');
+  await controller('right', 4);
+  await view('function');
+  await controller('right', 4);
+  await view('interior', 'walk');
+  await controller('right', 5);
+  await view('function');
+  await controller('right', 5);
+  await view('constellation');
+  await controller('right', 5);
+  await view('city', 'walk');
+  await controller('right', 5);
+  await view('city');
+  await page.evaluate('__xr.session.end()');
+
+  assert.deepEqual(errors, []);
+  console.log('Desktop and mocked WebXR view switching, room map, history, and walking checks passed.');
+} finally {
+  await browser.close();
+}

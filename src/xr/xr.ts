@@ -575,6 +575,8 @@ export class XRMode {
     const want = new THREE.Vector3();
     const L = this.side('left');
     const R = this.side('right');
+    const sprint = L >= 0 && !!this.gamepad(L)!.buttons[1]?.pressed;
+    const speed = sprint ? RUN : WALK;
     if (!busy && L >= 0) {
       const gp = this.gamepad(L)!;
       const s = this.stick(gp);
@@ -587,7 +589,7 @@ export class XRMode {
       const k = (v: number) => Math.sign(v) * Math.min(1, Math.max(0, Math.abs(v) - 0.12) / 0.88);
       want.addScaledVector(fwd, -k(s.y)).addScaledVector(right, k(s.x));
       if (want.lengthSq() > 1) want.normalize();
-      want.multiplyScalar(gp.buttons[1]?.pressed ? RUN : WALK);
+      want.multiplyScalar(speed);
     }
     if (!busy && wr.zeroGravity && R >= 0) {
       const s = this.stick(this.gamepad(R)!);
@@ -595,6 +597,8 @@ export class XRMode {
     }
     if (busy) this.vel.set(0, 0, 0);
     else this.vel.lerp(want, 1 - Math.exp(-dt * 10));
+    const startX = this.rig.position.x;
+    const startZ = this.rig.position.z;
     this.rig.position.addScaledVector(this.vel, dt);
     // feet on the floor; a flight (the approach to the street) moves the rig itself
     if (!this.follow && !wr.zeroGravity) this.rig.position.y = wr.walkFloor - EYE_HEIGHT;
@@ -621,6 +625,8 @@ export class XRMode {
       }
     }
     this.lastEye = busy || wr.mode !== 'walk' ? null : this.headWorld();
+    const moved = !busy && !wr.zeroGravity && !wr.walkBlocked && want.lengthSq() > 0;
+    wr.walkStride(moved ? Math.hypot(this.rig.position.x - startX, this.rig.position.z - startZ) : 0, dt, speed, sprint);
     if (this.vel.lengthSq() > 1e-4) this.engine.touch();
   }
 
@@ -641,12 +647,10 @@ export class XRMode {
     const inside = walking && this.world.view === 'interior';
     if (R >= 0) {
       const grip = !!this.gamepad(R)!.buttons[1]?.pressed;
-      // A: dive into the core; on foot, go through the entrance in front / the exit you face.
-      // R grip + A: walk the streets (G), and back to orbit.
-      if (this.edge(R, 4)) this.app.key(grip && this.world.view === 'city' ? 'g' : 'Enter');
-      // B: back out; on the street that ends the walk (G: Escape is ignored while the pointer is locked),
-      // in a building it heads back out to the street
-      if (this.edge(R, 5)) this.app.key(inside ? 'x' : walking ? 'g' : 'Escape');
+      // A uses the current door or opens the core / selected block.
+      // Right grip + A switches between the streets and City orbit.
+      if (this.edge(R, 4)) this.app.key(grip ? walking && !inside ? 'o' : 'g' : 'Enter');
+      if (this.edge(R, 5)) this.app.key('Escape');
       if (this.edge(R, 3) && !walking) this.app.key('h'); // stick click: overview
       const hand = this.hands[R];
       const s = this.stick(this.gamepad(R)!);
@@ -668,8 +672,7 @@ export class XRMode {
       }
     }
     if (L >= 0) {
-      // on foot these stay off: the walk is at life size, and the graph views would leave the street
-      if (this.edge(L, 4) && !walking) this.app.key('c'); // X: constellation
+      if (this.edge(L, 4)) this.app.key('c'); // X: constellation
       if (this.edge(L, 5) && !walking) this.cycleScale(); // Y: world scale
       if (this.edge(L, 3) && !walking && st.sel !== null && this.world.view === 'city') this.app.key(String((st.depth % 3) + 1)); // stick click: focus depth
     }

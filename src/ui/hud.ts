@@ -2,6 +2,16 @@ import { hex, humanSize, type EntropyData, type InfoMsg } from '../types';
 import { audio } from '../audio/audio';
 import { h, scramble } from './dom';
 
+export const VIEW_SHORTCUTS = [
+  { view: 'city', key: 'O', label: 'City' },
+  { view: 'street', key: 'G', label: 'Walk' },
+  { view: 'constellation', key: 'C', label: 'Call graph' },
+  { view: 'core', key: 'V', label: 'Core' },
+  { view: 'drone', key: 'F', label: 'Drone' },
+  { view: 'map', key: 'M', label: 'Room map' },
+] as const;
+export type ViewShortcut = (typeof VIEW_SHORTCUTS)[number]['view'];
+
 export class Hud {
   el = h('div', { class: 'hud' });
   readonly askClippy = h('button', {
@@ -22,6 +32,10 @@ export class Hud {
   private prog = h('div', { class: 'prog hidden' }, h('div', { class: 'pct' }, '0%'), h('div', { class: 'txt' }, ''), h('div', { class: 'bar' }, h('div', { class: 'fill' })));
   private audioControl = h('button', { class: 'sound-control', type: 'button', title: 'Music and sound effects' });
   private modeEl = h('div', { class: 'mode' }, 'ORBIT');
+  private views = h('div', { class: 'view-switcher hidden', role: 'group', 'aria-label': 'Switch view' });
+  private viewButtons = new Map<ViewShortcut, HTMLButtonElement>();
+  private binaryKeys = h('span', { class: 'binary-keys hidden' }, h('kbd', {}, 'Tab'), ' next binary');
+  onNavigate: (view: ViewShortcut) => void = () => {};
   private cross = h('div', { class: 'crosshair hidden' });
   private walkStatus = h('div', { class: 'walk-status hidden' }, h('strong'), h('span'));
   private crumbs = h('div', { class: 'crumbs' });
@@ -31,6 +45,16 @@ export class Hud {
   private capTimer = 0;
 
   constructor(root: HTMLElement) {
+    for (const { view, key, label } of VIEW_SHORTCUTS) {
+      const button = h('button', { type: 'button', 'aria-keyshortcuts': key }, label, h('kbd', { 'aria-hidden': 'true' }, key));
+      button.onclick = (event) => {
+        if (event.detail) button.blur();
+        this.onNavigate(view);
+      };
+      this.viewButtons.set(view, button);
+      this.views.append(button);
+    }
+    this.views.append(this.binaryKeys);
     const bars = h('span', { class: 'bars', 'aria-hidden': 'true' });
     for (let i = 0; i < 5; i++) bars.append(h('i', { style: 'height: 4px' }));
     this.audioControl.append(bars, 'Audio');
@@ -56,29 +80,20 @@ export class Hud {
         'div',
         { class: 'bottom' },
         h('div', { class: 'ent' }, h('div', { class: 'lbl' }, 'ENTROPY'), this.ent),
+        this.views,
         h(
           'div',
           { class: 'keys' },
           h('kbd', {}, 'Ctrl K'),
           'search ',
-          h('kbd', {}, 'F'),
-          'drone ',
-          h('kbd', {}, 'G'),
-          'walk ',
-          h('kbd', {}, 'C'),
-          'graph ',
-          h('kbd', {}, '⏎'),
-          'core ',
           h('kbd', {}, 'I'),
           'inspect ',
           h('kbd', {}, ':'),
           'shell ',
-          h('kbd', {}, 'Alt ←'),
-          'back ',
-          h('kbd', {}, 'Tab'),
-          'cities ',
-          h('kbd', {}, '?'),
-          'clippy ',
+          h('kbd', {}, 'Esc'),
+          'previous view ',
+          h('kbd', {}, 'F1'),
+          'controls',
         ),
         this.askClippy,
         h('div', { class: 'sound-controls', role: 'group', 'aria-label': 'Sound' }, this.audioControl, this.voiceControl),
@@ -129,6 +144,16 @@ export class Hud {
 
   setView(v: string, ms = 400) {
     scramble(this.viewEl, v, ms);
+  }
+
+  setNavigation(ready: boolean, active: ViewShortcut[], enabled: ViewShortcut[], pending: ViewShortcut | null, city: boolean) {
+    this.views.classList.toggle('hidden', !ready);
+    this.binaryKeys.classList.toggle('hidden', !city);
+    for (const [view, button] of this.viewButtons) {
+      button.disabled = !enabled.includes(view);
+      button.setAttribute('aria-pressed', String(active.includes(view)));
+      button.classList.toggle('pending', pending === view);
+    }
   }
 
   caption(a: string, b = '', ms = 500) {

@@ -207,9 +207,10 @@ await step('Inspector ◎ FOCUS from core → city focus', () => page.click('.in
 s = await state();
 check(s.view === 'city' && s.focusFi === iB, 'FOCUS button returns to city focus', { view: s.view, focus: s.focusFi });
 
-await step('Esc clears focus', () => key('Escape'), 800);
+await step('Esc returns to the previous view', () => key('Escape'), 800);
 s = await state();
-check(s.sel === null && s.focusFi === null, 'focus cleared', { sel: s.sel, focus: s.focusFi });
+check(s.sel === iB && s.view === 'function', 'back in B core', { sel: s.sel, view: s.view });
+await step('O → city orbit', () => key('o'), 1500);
 
 // real mouse: find a tower that is actually under the cursor, click it, then double-click it
 await step('H → overview', () => key('h'), 1500);
@@ -291,7 +292,7 @@ await step('drone in core can reach the whole graph (below ground level)', async
 s = await state();
 check(s.cam[1] < 0, 'drone can descend below y=0 inside the core', s.cam);
 await key('f');
-await step('back to city', () => key('Escape'), 2500);
+await step('O → city orbit', () => key('o'), 2500);
 
 // breadcrumbs
 await step('click first breadcrumb', async () => {

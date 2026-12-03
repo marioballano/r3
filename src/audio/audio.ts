@@ -503,6 +503,24 @@ export class Audio {
     this.blip(1800 + Math.random() * 400, 0.03, 'sine', 0.025);
   }
 
+  footstep(sprinting: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
+    const t = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(660 + Math.random() * 170, t);
+    filter.frequency.exponentialRampToValueAtTime(160, t + 0.10);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.exponentialRampToValueAtTime(sprinting ? 0.20 : 0.14, t + 0.009);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    noise.connect(filter).connect(gain).connect(this.sfxBus);
+    noise.start(t, Math.random(), 0.13);
+  }
+
   whoosh(dur = 1.4, up = true) {
     if (!this.ctx) return;
     const ctx = this.ctx;

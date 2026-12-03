@@ -3,6 +3,13 @@ export interface NavEntry {
   view: 'city' | 'constellation' | 'function' | 'interior';
   fi: number | null;
   addr: number | null;
+  walking?: boolean;
+  drone?: boolean;
+  map?: boolean;
+}
+
+function sameMode(a: NavEntry, b: NavEntry) {
+  return a.view === b.view && !!a.walking === !!b.walking && !!a.drone === !!b.drone && !!a.map === !!b.map;
 }
 
 export class NavHistory {
@@ -12,11 +19,13 @@ export class NavHistory {
 
   push(e: NavEntry) {
     const cur = this.stack[this.i];
-    if (cur && cur.view === e.view && cur.fi === e.fi && cur.addr === e.addr) return;
-    // same function/view: replace (keeps history meaningful while stepping instructions)
-    if (cur && cur.view === e.view && cur.fi === e.fi && e.view !== 'city') {
-      this.stack[this.i] = e;
-      return this.onChange();
+    if (cur && sameMode(cur, e) && cur.fi === e.fi) {
+      if (cur.addr === e.addr) return;
+      // Keep history meaningful while stepping through the same function.
+      if (e.view !== 'city') {
+        this.stack[this.i] = e;
+        return this.onChange();
+      }
     }
     this.stack = this.stack.slice(0, this.i + 1);
     this.stack.push(e);
@@ -30,6 +39,15 @@ export class NavHistory {
     this.i--;
     this.onChange();
     return this.stack[this.i];
+  }
+
+  backMode(): NavEntry | null {
+    const current = this.stack[this.i];
+    for (let i = this.i - 1; i >= 0; i--) {
+      const entry = this.stack[i];
+      if (!sameMode(current, entry)) return this.jump(entry);
+    }
+    return null;
   }
 
   forward(): NavEntry | null {

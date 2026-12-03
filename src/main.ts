@@ -13,7 +13,7 @@ import { World, type Pick, type RoomMotion } from './scene/world';
 import type { Tower } from './scene/city';
 import { BlockRoom, InteriorPlan, type RoomArrival, type RoomExit } from './scene/interior';
 import { functionStrings } from './scene/entryvista';
-import { Hud } from './ui/hud';
+import { Hud, VIEW_SHORTCUTS, type ViewShortcut } from './ui/hud';
 import { Clippy } from './ui/clippy';
 import { Shell } from './ui/terminal';
 import { showPicker } from './ui/picker';
@@ -57,22 +57,23 @@ const KEYS_HELP: [string, string][] = [
   ['Ctrl K  /', 'search anything (functions, strings, imports, sections, 0xaddr, commands)'],
   ['click tower', 'select → focus its call graph in the city + open Inspector'],
   ['1 2 3', 'focus depth (hops of callers/callees)'],
-  ['C', 'call-graph constellation of the selection (click nodes to re-centre)'],
-  ['Enter / dbl-click', 'dive into the control-flow core'],
+  ['O / G', 'return to City orbit / walk the streets near the current function'],
+  ['C / V', 'open the Call graph / Core for the current function'],
+  ['Enter / double-click', 'open Core from City or Call graph · Enter in Core visits the selected block’s room'],
   ['↓ →  ↑ ←', 'core: follow fall-through / taken branch · predecessor / step back'],
   ['J K', 'core: next / previous instruction'],
-  ['F', 'toggle drone flight (WASD, Q/E, Shift boost, wheel speed, RMB or lock to look)'],
-  ['G', 'walk the city from the selected tower · WASD · Shift sprint · Space jump'],
-  ['E / ← →', 'walk through, or choose an exit and press E to travel'],
-  ['Tab / ⇧ Tab', 'city: refresh open binaries and switch cities'],
+  ['F', 'toggle Drone in City or either graph · from a building, fly out to City'],
+  ['WASD / Space', 'Walk: move, Shift to sprint, Space to jump · Drone: Q/E down/up, hold right mouse to look'],
+  ['E / Enter / ← →', 'Walk: use a nearby door or choose a room exit and travel'],
+  ['Tab / ⇧ Tab', 'City or street: switch to the next / previous open binary'],
   ['Tab / Space', 'room: cycle glowing calls / teleport to the selected or aimed call, or jump'],
   ['M / Backspace / X', 'building map / previous room / exit to street'],
   ['I', 'toggle the Inspector (disasm · pseudo-C · xrefs · info)'],
-  ['Alt ← / Alt →', 'back / forward through your navigation history'],
+  ['Alt ← / Alt →', 'back / forward through your navigation history, including Walk'],
   [':  ~', 'open the r2 console'],
   ['?', 'summon or dismiss r2clippy'],
   ['!', 'open or close the Ask Clippy prompt'],
-  ['Esc', 'close the console or back out (core/constellation → city, clear focus)'],
+  ['Esc', 'close a panel or return to the previous view mode · browser may release the mouse first'],
   ['H  T', 'overview · cinematic tour'],
 ];
 
@@ -102,6 +103,7 @@ class App {
   private cityOrder: { fd: number; path: string }[] = [];
   private activeCity: CityIdentity | null = null;
   private helpEl: HTMLElement | null = null;
+  private hintedTower: Tower | null = null;
   private version = '';
   private home?: string;
   private plans = new Map<number, InteriorPlan>();
@@ -123,7 +125,7 @@ class App {
       goto: (addr) => this.goto(addr),
       history: (n) =>
         this.nav.trail(n).map(({ e, current }) => ({
-          label: historyLabel(e.view, e.fi !== null && this.model ? this.model.fns[e.fi].name : null),
+          label: historyLabel(e, e.fi !== null && this.model ? this.model.fns[e.fi].name : null),
           current,
           go: () => {
             if (this.busy || current) return;
@@ -209,6 +211,7 @@ class App {
   private mountHud() {
     if (this.hud) return;
     this.hud = new Hud(this.ui);
+    this.hud.onNavigate = (view) => this.requestView(view);
     this.shell = new Shell(this.ui);
     this.clippy = new Clippy(this.ui, this.world.engine, this.hud.askClippy, this.hud.voiceControl, this.shell,
       () => this.world.transitioning || this.world.rig.flying,
@@ -224,7 +227,7 @@ class App {
       });
     this.shell.onSubmit = (c) => this.dispatch(c);
     this.shell.complete = (w) => this.complete(w);
-    this.shell.onToggle = (open) => this.world.rig.setInputPaused(open);
+    this.shell.onToggle = () => this.updateInputPause();
     this.inspector = new Inspector(
       this.ui,
       () => this.sock,
@@ -241,6 +244,7 @@ class App {
     this.inspector.onToggle = () => this.updateCameraCenter();
     this.palette = new Palette(this.ui);
     this.palette.source = (q) => this.paletteItems(q);
+    this.palette.onToggle = () => this.updateInputPause();
     this.minimap = new Minimap(this.ui, this.world);
     this.roomMapSidebar = new RoomMapSidebar(this.ui, () => {
       if (!this.busy || this.world.inCorridor) void this.toggleRoomMap();
@@ -261,12 +265,17 @@ class App {
         return true;
       },
       walkHint: (tower, exit) => {
+        if (this.pendingView === 'map' && this.world.inCorridor && this.world.room) {
+          this.pendingView = null;
+          this.requestView('map');
+        } else if (this.pendingView && this.pendingView !== 'map' && this.world.inPassage) this.world.cancelPassage();
         if (!this.busy || this.world.inCorridor) this.walkHint(tower, exit);
       },
     };
     this.world.rig.onMode = (m) => {
       this.hud.setMode(m);
       this.updateCameraCenter();
+      this.updateNavigation();
       audio.blip(m === 'drone' ? 300 : 600, 0.12, 'sawtooth', 0.05);
     };
     this.nav.onChange = () => this.renderCrumbs();
@@ -288,15 +297,15 @@ class App {
   async openBinary(path: string) {
     this.mountHud();
     this.ready = false;
+    this.updateNavigation();
     this.clippy.connect(null);
     this.resetCityNavigation();
     this.activeCity = null;
     this.cityOrder = [];
     this.world.clearNearbyCities();
-    this.world.clearRoom();
+    this.clearInteriorNavigation();
     this.world.stopWalking();
-    this.hud.setWalkHint('');
-    this.roomMapSidebar.show(null);
+    if (this.world.rig.mode === 'drone') this.world.rig.setMode('orbit');
     if (this.world.view !== 'city') await this.world.backToCity();
     this.sock?.close();
     this.info = null;
@@ -402,7 +411,7 @@ class App {
     this.ready = true;
     if (m.seek !== null) this.setSeekUi(m.seek);
     else this.hud.setSeek(null);
-    this.nav.push({ view: 'city', fi: null, addr: null });
+    this.pushNavigation({ view: 'city', fi: null, addr: m.seek });
   }
 
   private currentCity(): CityIdentity | null {
@@ -515,14 +524,14 @@ class App {
     this.setSeekUi(addr);
     this.syncR2(addr);
     this.inspector.show(fi, addr, o.inspect ?? this.world.rig.mode !== 'walk');
-    if (o.push !== false) this.nav.push({ view: this.world.view, fi, addr: o.addr ?? null });
+    if (o.push !== false) this.pushNavigation({ view: this.world.view, fi, addr: o.addr ?? null });
   }
 
   // ---------------------------------------------------------------- view changes
-  // Every view change runs in one exclusive lane: input arriving while a warp or a
-  // graph fetch is in flight is rejected (with a soft blip) instead of half-applying
-  // and leaving the HUD, history and world out of sync.
+  // Serialize scene changes. A direct view request during a transition replaces
+  // the previous pending destination.
   private navTask: Promise<void> | null = null;
+  private pendingView: ViewShortcut | 'previous' | null = null;
 
   /** current view, re-read after awaits (TS would otherwise keep a stale narrowing) */
   private viewNow(): string {
@@ -542,8 +551,16 @@ class App {
     this.navTask = task;
     try {
       await task;
+    } catch (error) {
+      audio.error();
+      this.hud.caption('// NAVIGATION FAILED', (error as Error).message);
+      return false;
     } finally {
       this.navTask = null;
+      const next = this.pendingView;
+      this.pendingView = null;
+      if (next) this.requestView(next);
+      this.updateNavigation();
     }
     return true;
   }
@@ -553,8 +570,78 @@ class App {
     w.engine.setCenterShift(w.rig.mode !== 'walk' && !w.roomMap && this.inspector.isOpen && window.innerWidth > 900 ? 250 : 0);
   }
 
+  private updateInputPause() {
+    this.world.rig.setInputPaused(this.shell.isOpen || this.palette.isOpen || !!this.helpEl);
+  }
+
+  private navigationTarget() {
+    const w = this.world;
+    const entrance = w.view === 'city' && w.rig.mode === 'walk' ? w.nearEntrance() : null;
+    const addr = w.roomMap ? w.func?.selectedBlock?.addr ?? w.room?.block.addr : this.seek ?? undefined;
+    const at = addr === undefined ? -1 : this.model?.fnAt(addr) ?? -1;
+    const fi = w.room?.plan.fi ?? entrance?.fnIndex ?? this.sel ?? at;
+    const sameFunction = fi >= 0 && (fi === at || w.roomMap || (addr !== undefined && w.view === 'function' && w.func?.panelAt(addr)));
+    if (fi >= 0) return { fi, addr: sameFunction ? addr : undefined };
+    const entry = this.info?.entries?.[0]?.vaddr;
+    const entryFn = entry === undefined ? -1 : this.model?.fnAt(entry) ?? -1;
+    return { fi: entryFn >= 0 ? entryFn : w.city?.towers[0]?.fnIndex ?? -1, addr: undefined };
+  }
+
+  private updateNavigation() {
+    const w = this.world;
+    const active: ViewShortcut[] = [w.roomMap ? 'map' : w.view === 'interior' || w.rig.mode === 'walk' ? 'street'
+      : w.view === 'function' ? 'core' : w.view === 'constellation' ? 'constellation' : 'city'];
+    if (w.rig.mode === 'drone') active.push('drone');
+    const { fi } = this.navigationTarget();
+    const enabled: ViewShortcut[] = ['city', 'drone'];
+    if (w.city?.towers.length) enabled.push('street');
+    if (fi >= 0 || this.busy) enabled.push('constellation');
+    if ((fi >= 0 && !this.model?.fns[fi]?.imp) || this.busy) enabled.push('core');
+    if (w.room) enabled.push('map');
+    this.hud.setNavigation(this.ready, active, enabled, this.pendingView === 'previous' ? null : this.pendingView, w.view === 'city');
+  }
+
+  private requestView(view: ViewShortcut | 'previous') {
+    if (!this.ready) return;
+    const w = this.world;
+    if (view === 'map' && (!this.busy || w.inCorridor)) {
+      void this.toggleRoomMap();
+      return;
+    }
+    if (this.busy) {
+      this.pendingView = view;
+      if (view !== 'map') w.cancelPassage();
+      this.updateNavigation();
+      return;
+    }
+    if (view === 'previous') return this.travelHistory('view');
+    void this.exclusive(async () => {
+      if (view === 'city') return this.doToCity();
+      if (view === 'street') return this.goStreet();
+      if (view === 'drone') {
+        const mode = w.rig.mode === 'drone' ? 'orbit' : 'drone';
+        if (w.room || w.rig.mode === 'walk') await this.doToCity(false);
+        w.stopTour();
+        w.rig.setMode(mode);
+        this.pushNavigation({ view: w.view, fi: this.sel, addr: this.seek });
+        return;
+      }
+      const { fi, addr } = this.navigationTarget();
+      if (fi < 0) {
+        this.hud.caption('// SELECT A FUNCTION', 'Click a tower or search with Ctrl K');
+        return;
+      }
+      if (view === 'core') return this.doOpenCore(fi, addr);
+      return this.doOpenGraph(fi, true, addr);
+    });
+  }
+
   private walkHint(tower: Tower | null, aimed?: RoomExit) {
     const w = this.world;
+    if (tower !== this.hintedTower) {
+      this.hintedTower = tower;
+      this.updateNavigation();
+    }
     document.body.classList.toggle('room-map-open', w.roomMap);
     this.roomMapSidebar.show(w.view === 'interior' ? w.room : null);
     if (w.roomMap && w.room) {
@@ -591,23 +678,24 @@ class App {
       return;
     }
     this.hud.setWalkHint(w.rig.mode === 'walk' ? (tower ? `Enter ${tower.fn.name}` : 'Follow the lit entrances at street level') : '',
-      'Look up for function strings · walk through or press E nearby · G orbit');
+      'Walk through or press E / Enter nearby · O city orbit');
   }
 
-  private toggleWalking() {
+  private async goStreet() {
     const w = this.world;
-    if (this.busy || w.view !== 'city') return;
-    if (w.rig.mode === 'walk') {
-      w.stopWalking(true);
-      this.walkHint(null);
+    if (w.room) return this.doLeaveBuilding();
+    if (w.view === 'city' && w.rig.mode === 'walk') return;
+    const { fi, addr } = this.navigationTarget();
+    if (w.view !== 'city') await this.doToCity(false);
+    const tower = w.city?.towerOfFn(fi) ?? w.city?.towers[0];
+    if (!tower) {
+      this.hud.caption('// NO BUILDINGS', 'Analyze functions to walk the streets');
       return;
     }
-    const entries = this.info?.entries ?? [];
-    const fi = this.sel ?? (entries.length ? this.model?.fnAt(entries[0].vaddr) : undefined);
-    const tower = (fi === undefined ? null : w.city?.towerOfFn(fi)) ?? w.city?.towers[0];
-    if (!tower) return;
-    this.inspector.toggle(false, false);
+    this.select(tower.fnIndex, { fly: false, addr: tower.fnIndex === fi ? addr : undefined, inspect: false, push: false });
     w.startStreet(tower, true);
+    this.inspector.toggle(false, false);
+    this.pushNavigation({ view: 'city', fi: tower.fnIndex, addr: this.seek });
     this.walkHint(w.nearEntrance());
   }
 
@@ -680,8 +768,8 @@ class App {
     const trail = from ? [...this.roomTrail] : [];
     if (history === 'push' && from) trail.push({
       fi: from.plan.fi, addr: from.block.addr, pose: w.cameraFrame(),
-      doorway: exit ? { x: exit.x, y: exit.y, z: exit.z, nx: exit.nx, nz: exit.nz, radius: exit.radius } : undefined,
-      slide: exit?.slide,
+      doorway: exit ? { x: exit.x, y: exit.y, z: exit.z, nx: exit.nx, nz: exit.nz, radius: exit.radius,
+        color: exit.color, slide: exit.slide, elevator: exit.elevator } : undefined,
     });
     if (history === 'back') trail.pop();
     w.rig.walkBlocked = true;
@@ -703,7 +791,7 @@ class App {
       const backBlock = back && backPlan?.blockAt(back.addr);
       const entrance = walking && !from && block === plan.entry ? w.entranceRoom(plan) : null;
       const room = entrance ?? new BlockRoom(plan, block, m, summary, backPlan && backBlock ? {
-        plan: backPlan, block: backBlock, doorway: back?.doorway, slide: back?.slide,
+        plan: backPlan, block: backBlock, doorway: back?.doorway,
       } : null,
         (addr) => this.readRoomSummary(sock, addr));
       await w.enterRoom(room, motion, exit, arrival);
@@ -722,7 +810,7 @@ class App {
       this.inspector.show(fi, block.addr, false);
       this.setSeekUi(block.addr);
       this.syncR2(block.addr);
-      if (history !== 'restore') this.nav.push({ view: 'interior', fi, addr: block.addr });
+      if (history !== 'restore') this.pushNavigation({ view: 'interior', fi, addr: block.addr });
     } catch (e) {
       audio.error();
       this.hud.caption('// ROOM UNAVAILABLE', (e as Error).message);
@@ -753,16 +841,19 @@ class App {
   }
 
   private leaveBuilding(exit?: RoomExit) {
+    void this.exclusive(() => this.doLeaveBuilding(exit));
+  }
+
+  private async doLeaveBuilding(exit?: RoomExit) {
     const w = this.world;
     const tower = w.room && w.city?.towerOfFn(w.room.plan.fi);
-    if (!tower || this.busy) return;
-    void this.exclusive(async () => {
-      if (!await w.exitToStreet(tower, exit)) return;
-      this.roomTrail = [];
-      this.hud.setView('CITY // ADDRESS SPACE');
-      this.select(tower.fnIndex, { fly: false, inspect: false });
-      this.walkHint(w.nearEntrance());
-    });
+    if (!tower) return this.doToCity();
+    if (w.roomMap) w.closeRoomMap();
+    if (!await w.exitToStreet(tower, exit)) return;
+    this.roomTrail = [];
+    this.hud.setView('CITY // ADDRESS SPACE');
+    this.select(tower.fnIndex, { fly: false, addr: this.seek ?? undefined, inspect: false });
+    this.walkHint(w.nearEntrance());
   }
 
   private async followRoomCall(fi: number) {
@@ -783,29 +874,37 @@ class App {
       w.closeRoomMap();
       this.hud.setView(`BUILDING // FLOOR ${room.floor}`);
       this.walkHint(null);
-      if (selected && selected.addr !== room.block.addr) {
-        if (w.inCorridor) {
-          const walking = this.navTask;
-          w.cancelCorridor();
-          await walking;
-        }
-        await this.exclusive(() => this.openRoom(room.plan.fi, selected.addr, 'quick'));
+      if (!selected || selected.addr === room.block.addr) {
+        this.nav.back();
+        return;
       }
+      if (w.inCorridor) {
+        const walking = this.navTask;
+        w.cancelPassage();
+        await walking;
+      }
+      await this.exclusive(() => this.openRoom(room.plan.fi, selected.addr, 'quick'));
       return;
     }
-    const showMap = async () => {
-      w.rig.walkBlocked = true;
-      try {
-        await w.openRoomMap();
-        if (w.roomMap) this.hud.setView('BUILDING MAP // CONTROL FLOW');
-      } finally {
-        w.rig.walkBlocked = false;
-        this.walkHint(null);
-      }
-    };
     if (w.inCorridor) {
-      if (!w.rig.walkBlocked) await showMap();
-    } else await this.exclusive(showMap);
+      if (!w.rig.walkBlocked) await this.showRoomMap();
+    } else await this.exclusive(() => this.showRoomMap());
+  }
+
+  private async showRoomMap(push = true) {
+    const w = this.world;
+    w.rig.walkBlocked = true;
+    try {
+      await w.openRoomMap();
+      if (w.roomMap && w.room) {
+        this.hud.setView('BUILDING MAP // CONTROL FLOW');
+        if (push) this.pushNavigation({ view: 'interior', fi: w.room.plan.fi, addr: w.room.block.addr, map: true });
+      }
+    } finally {
+      w.rig.walkBlocked = false;
+      this.walkHint(null);
+      this.updateNavigation();
+    }
   }
 
   private clearInteriorNavigation() {
@@ -847,13 +946,14 @@ class App {
     return this.exclusive(() => this.doToCity(push));
   }
 
-  private async recenterTo(fi: number, push: boolean) {
+  private async recenterTo(fi: number, push: boolean, site?: number) {
     this.sel = fi;
-    this.inspector.show(fi);
+    const addr = site ?? this.model!.fns[fi].addr;
+    this.inspector.show(fi, addr);
     const done = this.world.recenter(fi);
-    this.setSeekUi(this.model!.fns[fi].addr);
-    this.syncR2(this.model!.fns[fi].addr);
-    if (push) this.nav.push({ view: 'constellation', fi, addr: null });
+    this.setSeekUi(addr);
+    this.syncR2(addr);
+    if (push) this.pushNavigation({ view: 'constellation', fi, addr: site ?? null });
     await done;
   }
 
@@ -865,7 +965,10 @@ class App {
       return audio.error();
     }
     if (!this.world.roomMap && this.world.view === 'function' && this.world.func?.graph.addr === m.fns[fi].addr) {
-      if (site !== undefined) this.goto(site);
+      if (site !== undefined && site !== this.seek) {
+        this.seekInCore(site);
+        if (push) this.pushNavigation({ view: 'function', fi, addr: site });
+      }
       return;
     }
     const g = await this.sock.fn(m.fns[fi].addr);
@@ -885,12 +988,15 @@ class App {
     this.inspector.show(fi, site ?? g.addr);
     this.setSeekUi(site ?? g.addr);
     this.syncR2(site ?? g.addr);
-    if (push) this.nav.push({ view: 'function', fi, addr: site ?? null });
+    if (push) this.pushNavigation({ view: 'function', fi, addr: site ?? null });
   }
 
-  private async doOpenGraph(fi: number, push = true) {
+  private async doOpenGraph(fi: number, push = true, site?: number) {
     if (!this.model) return;
-    if (this.world.view === 'constellation') return this.recenterTo(fi, push);
+    if (this.world.view === 'constellation') {
+      if (this.sel === fi && (site ?? this.model.fns[fi].addr) === this.seek) return;
+      return this.recenterTo(fi, push, site);
+    }
     this.clearInteriorNavigation();
     await this.world.enterConstellation(fi);
     if (this.viewNow() !== 'constellation') return;
@@ -898,28 +1004,37 @@ class App {
     this.hud.setView('CONSTELLATION // CALL GRAPH');
     this.hud.setDepth(null);
     this.hud.caption(`// ${this.model.fns[fi].name}`, 'callers above · address-takers violet · callees below · imports amber · click to re-centre');
-    this.inspector.show(fi);
-    this.setSeekUi(this.model.fns[fi].addr);
-    this.syncR2(this.model.fns[fi].addr);
-    if (push) this.nav.push({ view: 'constellation', fi, addr: null });
+    const addr = site ?? this.model.fns[fi].addr;
+    this.inspector.show(fi, addr);
+    this.setSeekUi(addr);
+    this.syncR2(addr);
+    if (push) this.pushNavigation({ view: 'constellation', fi, addr: site ?? null });
   }
 
   private async doToCity(push = true) {
-    if (this.world.view === 'city') {
-      this.world.stopWalking(true);
-      this.walkHint(null);
+    const w = this.world;
+    const street = w.view === 'city' && w.rig.mode === 'walk';
+    const drone = w.rig.mode === 'drone';
+    w.stopTour();
+    if (drone) w.rig.setMode('orbit');
+    if (w.view === 'city' && !street) {
+      if (push && drone) this.pushNavigation({ view: 'city', fi: this.sel, addr: this.seek });
       return;
     }
-    this.clearInteriorNavigation();
-    await this.world.backToCity();
+    if (street) w.stopWalking(true);
+    else {
+      this.clearInteriorNavigation();
+      await w.backToCity();
+    }
     if (this.viewNow() !== 'city') return;
+    this.walkHint(null);
     this.hud.setView('CITY // ADDRESS SPACE');
     if (this.sel !== null) {
-      this.world.setFocus(this.sel, this.depth);
+      w.setFocus(this.sel, this.depth);
       this.hud.setDepth(this.depth);
-      this.inspector.show(this.sel);
+      this.inspector.show(this.sel, this.seek ?? undefined);
     }
-    if (push) this.nav.push({ view: 'city', fi: this.sel, addr: null });
+    if (push) this.pushNavigation({ view: 'city', fi: this.sel, addr: this.seek });
   }
 
   /** Go to an address, wherever we are. */
@@ -949,7 +1064,7 @@ class App {
         }
         this.setSeekUi(addr);
         if (!fromR2) this.syncR2(addr);
-        this.nav.push({ view: 'function', fi, addr });
+        this.pushNavigation({ view: 'function', fi, addr });
         return;
       }
       if (fi >= 0) return void this.openCore(fi, addr);
@@ -980,23 +1095,56 @@ class App {
   }
 
   // ---------------------------------------------------------------- history
+  private pushNavigation(entry: NavEntry) {
+    const mode = this.world.rig.mode;
+    this.nav.push({
+      ...entry,
+      walking: entry.view === 'city' && mode === 'walk' || undefined,
+      drone: mode === 'drone' || undefined,
+    });
+  }
+
   private async apply(e: NavEntry) {
+    const w = this.world;
+    if (!e.drone && w.rig.mode === 'drone') w.rig.setMode('orbit');
     if (e.view === 'city') {
       await this.doToCity(false);
-      if (e.fi !== null) this.select(e.fi, { push: false, addr: e.addr ?? undefined });
-      else {
+      if (e.drone) w.rig.setMode('drone', false);
+      if (e.fi !== null) {
+        this.select(e.fi, { push: false, addr: e.addr ?? undefined, fly: !e.walking, inspect: !e.walking });
+      } else {
         this.world.clearFocus();
         this.sel = null;
         this.hud.setDepth(null);
+        if (e.addr !== null) {
+          this.setSeekUi(e.addr);
+          this.syncR2(e.addr);
+        }
+      }
+      if (e.walking) {
+        const fi = e.fi ?? (e.addr === null ? -1 : this.model?.fnAt(e.addr) ?? -1);
+        const tower = this.world.city?.towerOfFn(fi) ?? this.world.city?.towers[0];
+        this.inspector.toggle(false, false);
+        if (tower) this.world.startStreet(tower);
       }
     } else if (e.view === 'constellation' && e.fi !== null) {
-      await this.doOpenGraph(e.fi, false);
+      await this.doOpenGraph(e.fi, false, e.addr ?? undefined);
     } else if (e.view === 'function' && e.fi !== null) {
       await this.doOpenCore(e.fi, e.addr ?? undefined, false);
-      if (e.addr !== null && this.world.view === 'function') this.seekInCore(e.addr);
     } else if (e.view === 'interior' && e.fi !== null) {
-      await this.openRoom(e.fi, e.addr ?? undefined, 'warp', undefined, 'restore');
+      const room = w.room;
+      if (room && room.plan.fi === e.fi && room.block.addr === e.addr) {
+        if (!e.map && w.roomMap) {
+          w.closeRoomMap();
+          this.hud.setView(`BUILDING // FLOOR ${room.floor}`);
+          this.walkHint(null);
+        }
+      } else {
+        await this.openRoom(e.fi, e.addr ?? undefined, 'warp', undefined, 'restore');
+      }
+      if (e.map && w.room && !w.roomMap) await this.showRoomMap(false);
     }
+    if (e.drone && w.view !== 'city') w.rig.setMode('drone', false);
   }
 
   /** Move within the open core without touching history. */
@@ -1011,11 +1159,11 @@ class App {
     this.syncR2(addr);
   }
 
-  private travelHistory(dir: -1 | 1) {
+  private travelHistory(dir: -1 | 1 | 'view') {
     if (this.busy) return audio.blip(180, 0.04, 'square', 0.02);
-    const e = dir < 0 ? this.nav.back() : this.nav.forward();
+    const e = dir === 'view' ? this.nav.backMode() : dir < 0 ? this.nav.back() : this.nav.forward();
     if (!e) return;
-    audio.whoosh(0.5, dir > 0);
+    audio.whoosh(0.5, dir === 1);
     void this.exclusive(() => this.apply(e));
   }
 
@@ -1029,9 +1177,11 @@ class App {
 
   private renderCrumbs() {
     const m = this.model;
+    this.updateNavigation();
     this.hud.setCrumbs(
       this.nav.trail(5).map(({ e, current }) => ({
-        label: (e.view === 'city' ? '◌ ' : e.view === 'constellation' ? '✶ ' : e.view === 'interior' ? '▥ ' : '◈ ') + (e.fi !== null && m ? m.fns[e.fi].name.replace(/^sym\./, '') : 'city'),
+        label: (e.map ? 'Room map' : e.view === 'city' ? e.walking ? 'Walk' : 'City' : e.view === 'constellation' ? 'Graph' : e.view === 'interior' ? 'Room' : 'Core')
+          + (e.drone ? ' (Drone) · ' : ' · ') + (e.fi !== null && m ? m.fns[e.fi].name.replace(/^sym\./, '') : 'overview'),
         current,
         onClick: () => {
           if (this.busy || current) return;
@@ -1080,23 +1230,20 @@ class App {
 
   private onClick(p: Pick | null) {
     const m = this.model;
-    if (!m || !this.ready) return;
+    if (!m || !this.ready || (this.busy && !this.world.roomMap)) return;
     if (!p) {
       if (this.world.view === 'city' && this.sel !== null && this.world.rig.mode === 'orbit') {
         this.world.clearFocus();
         this.sel = null;
         this.hud.setDepth(null);
-        this.nav.push({ view: 'city', fi: null, addr: null });
+        this.pushNavigation({ view: 'city', fi: null, addr: this.seek });
       }
       return;
     }
     audio.confirm();
     if (p.kind === 'tower') return this.select(p.fi, { addr: this.world.focus?.fi === p.fi ? this.nearestSite(p.fi, p.addr) : undefined });
     if (p.kind === 'sat' && p.fi !== null) return this.select(p.fi);
-    if (p.kind === 'node') {
-      if (p.fi === this.world.constel?.fi) return this.openCore(p.fi);
-      return this.openFn(p.fi);
-    }
+    if (p.kind === 'node' && p.fi !== this.world.constel?.fi) return this.openFn(p.fi);
     if (p.kind === 'op') return this.goto(p.addr);
   }
 
@@ -1117,7 +1264,8 @@ class App {
   private onDbl(p: Pick | null) {
     const m = this.model;
     if (!m || !p) return;
-    if (p.kind === 'tower' || p.kind === 'node') return void this.openCore(p.fi, p.kind === 'tower' ? this.nearestSite(p.fi, p.addr) : undefined);
+    if (this.world.roomMap && p.kind === 'op') return this.requestView('map');
+    if (p.kind === 'tower' || p.kind === 'node') return void this.openCore(p.fi, p.kind === 'tower' ? this.nearestSite(p.fi, p.addr) : p.fi === this.sel ? this.navigationTarget().addr : undefined);
     if (p.kind === 'op') {
       // follow a call into its callee
       const op = this.inspector.ops().find((o) => o.addr === p.addr);
@@ -1180,10 +1328,12 @@ class App {
     }
     if (q) return items;
     const cmd = (label: string, detail: string, run: () => void) => items.push({ kind: 'cmd', label, detail, run });
-    cmd('Cinematic tour', 'T', () => this.world.tour());
-    cmd('Toggle drone flight', 'F', () => this.toggleDrone());
-    cmd('Overview', 'H', () => this.world.overview());
-    cmd('Back to the city', 'Esc', () => this.toCity());
+    cmd('Cinematic tour', 'T', () => this.startTour());
+    for (const { view, key, label } of VIEW_SHORTCUTS) {
+      if (view === 'map' && !this.world.room) continue;
+      cmd(label, key, () => this.requestView(view));
+    }
+    cmd('Overview', 'H', () => this.showOverview());
     cmd('Toggle Inspector', 'I', () => this.inspector.toggle());
     cmd('Open r2 shell', ':', () => this.shell.toggle(true));
     cmd('Toggle r2clippy', '?', () => this.clippy.toggle());
@@ -1245,7 +1395,7 @@ class App {
     const w = this.world;
     if (cmd.startsWith(':')) return this.meta(cmd);
     if (cmd === 'q' || cmd === '..' || cmd === 'exit' || cmd === 'q!') {
-      if (w.view !== 'city') {
+      if (w.view !== 'city' || w.rig.mode !== 'orbit') {
         await this.toCity();
         return;
       }
@@ -1294,15 +1444,14 @@ class App {
         sh.write(HELP);
         break;
       case 'tour':
-        if (this.world.view !== 'city') await this.toCity();
         sh.toggle(false);
-        this.world.tour();
+        this.startTour();
         break;
       case 'home':
-        this.world.overview();
+        this.showOverview();
         break;
       case 'drone':
-        this.toggleDrone();
+        this.requestView('drone');
         break;
       case 'open':
         sh.toggle(false);
@@ -1332,39 +1481,41 @@ class App {
   }
 
   // ---------------------------------------------------------------- keys
-  private toggleDrone() {
-    if (this.world.room || this.busy) return;
-    if (this.world.rig.mode === 'walk') this.world.stopWalking();
-    this.world.rig.setMode(this.world.rig.mode === 'drone' ? 'orbit' : 'drone');
-    this.walkHint(null);
+  private showOverview() {
+    if (!this.ready || this.busy) return;
+    const w = this.world;
+    if (w.view === 'interior') return this.requestView('map');
+    if (w.rig.mode !== 'walk') return void w.overview();
+    void this.exclusive(async () => {
+      await this.doToCity();
+      void w.overview();
+    });
+  }
+
+  private startTour() {
+    if (!this.ready) return;
+    void this.exclusive(async () => {
+      await this.doToCity();
+      void this.world.tour();
+    });
   }
 
   private onWalkKey(e: KeyboardEvent) {
     const w = this.world;
     const k = e.key.toLowerCase();
     if (w.roomMap) {
-      if (k === 'm' || k === 'enter' || k === 'escape' || k === 'backspace') {
+      if (k === 'enter' || k === 'escape' || k === 'backspace') {
         e.preventDefault();
-        if ((!this.busy || w.inCorridor) && !e.repeat) void this.toggleRoomMap(k === 'm' || k === 'enter');
+        if ((!this.busy || w.inCorridor) && !e.repeat) void this.toggleRoomMap(k === 'enter');
         return true;
       }
-      if (k === 'x') {
-        if (!e.repeat) this.leaveBuilding();
-        return true;
-      }
-      if (k.startsWith('arrow') || k === 'f') return true;
-      return false;
+      return k.startsWith('arrow') || k === 'j' || k === 'k';
     }
     if (w.rig.mode !== 'walk') return false;
     if (k === 'arrowup' || k === 'arrowdown' || (e.shiftKey && (k === 'arrowleft' || k === 'arrowright'))) return true;
     const room = w.room;
-    if (w.inCorridor && (k === 'm' || k === ' ')) {
+    if (w.inCorridor && k === ' ') {
       e.preventDefault();
-      if (k === 'm' && !e.repeat) void this.toggleRoomMap();
-      return true;
-    }
-    if (k === 'escape') {
-      if (!w.rig.locked && !this.busy && !room) this.toggleWalking();
       return true;
     }
     if (k === 'e' || k === 'enter') {
@@ -1379,10 +1530,6 @@ class App {
       }
       return true;
     }
-    if (k === 'g' && !room) {
-      if (!e.repeat) this.toggleWalking();
-      return true;
-    }
     if (!room) return false;
     if (k === ' ' || k === 'r') {
       const callee = (room.selectedCall ?? w.aimedRoomCall())?.callee;
@@ -1392,12 +1539,10 @@ class App {
         return true;
       }
     }
-    if (['m', 'backspace', 'x', 'tab', 'arrowleft', 'arrowright', '[', ']'].includes(k)) {
+    if (['backspace', 'tab', 'arrowleft', 'arrowright', '[', ']'].includes(k)) {
       e.preventDefault();
       if (this.busy || (e.repeat && !k.startsWith('arrow'))) return true;
-      if (k === 'm') void this.toggleRoomMap();
       if (k === 'backspace') this.backRoom();
-      if (k === 'x') this.leaveBuilding();
       if (k === 'tab') room.cycleCall(e.shiftKey ? -1 : 1);
       if (k === 'arrowleft' || k === 'arrowright') room.cycleExit(k === 'arrowleft' ? -1 : 1);
       if (k === '[' || k === ']') room.pageSummary(k === '[' ? -1 : 1);
@@ -1411,6 +1556,7 @@ class App {
     if (this.helpEl) {
       this.helpEl.remove();
       this.helpEl = null;
+      this.updateInputPause();
       return;
     }
     const rows = KEYS_HELP.map(([k, d]) => `<div class="hk"><kbd>${esc(k)}</kbd><span>${esc(d)}</span></div>`).join('');
@@ -1418,16 +1564,23 @@ class App {
     this.helpEl.innerHTML += `<div class="ptitle">// CONTROLS</div>${rows}<div class="hint">F1 or Esc to close</div>`;
     this.helpEl.onclick = () => this.toggleHelp();
     this.ui.append(this.helpEl);
+    this.updateInputPause();
   }
 
   private onKey(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       e.stopPropagation();
-      if (this.ready) this.palette.isOpen ? this.palette.close() : this.palette.open();
+      if (this.ready && !e.repeat) this.palette.isOpen ? this.palette.close() : this.palette.open();
       return;
     }
-    if (this.palette?.isOpen) return;
+    if (this.palette.isOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.palette.close();
+      }
+      return;
+    }
     if (this.shell.isOpen) {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1438,10 +1591,11 @@ class App {
     }
     const t = e.target;
     const k = e.key;
+    const control = t instanceof Element && t.closest('button, a[href], select, summary');
     const editingText = t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
     if (editingText && (k !== '!' || !this.clippy.handlesKey(e))) return;
     if (k === 'Tab' && this.model && this.world.view === 'city' && !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !this.clippy.handlesKey(e) && !(t instanceof Element && t.closest('button, a, select'))) {
+        !this.clippy.handlesKey(e) && !control) {
       e.preventDefault();
       if (this.ready && !e.repeat) void this.exclusive(() => this.rotateCity(e.shiftKey ? -1 : 1));
       return;
@@ -1471,40 +1625,37 @@ class App {
       else this.toggleHelp();
       return;
     }
-    if (k === 'Escape' && this.helpEl) return this.toggleHelp();
-    if (this.clippy.handlesKey(e)) return;
-    if (this.onWalkKey(e)) return;
-    if (k === 'Escape') {
-      if (drone && !w.rig.locked) return w.rig.setMode('orbit');
-      if (w.view !== 'city') return void this.toCity();
-      if (this.sel !== null) {
-        w.clearFocus();
-        this.sel = null;
-        this.hud.setDepth(null);
-        this.nav.push({ view: 'city', fi: null, addr: null });
-      }
+    if (this.helpEl) {
+      if (k === 'Escape') this.toggleHelp();
       return;
     }
-    if (k.toLowerCase() === 'g' && !e.repeat) return this.toggleWalking();
-    if (k === 'f' || k === 'F') return this.toggleDrone();
+    if (this.clippy.handlesKey(e)) return;
+    if (control && (k === 'Enter' || k === ' ' || k === 'Tab')) return;
+    const shortcut = VIEW_SHORTCUTS.find(({ key }) => key.toLowerCase() === k.toLowerCase());
+    if (shortcut || (k.toLowerCase() === 'x' && w.room)) {
+      e.preventDefault();
+      if (!e.repeat) this.requestView(shortcut?.view ?? 'street');
+      return;
+    }
+    if (this.onWalkKey(e)) return;
+    if (k === 'Escape') {
+      e.preventDefault();
+      return this.requestView('previous');
+    }
     if (drone && 'wasdqeWASDQE '.includes(k)) return; // flight keys belong to the rig
     if (k === 'Backspace') return (e.preventDefault(), this.back());
     if (k === 'i' || k === 'I') return this.inspector.toggle();
-    if (k === 't' || k === 'T') return void w.tour();
-    if (k === 'h' || k === 'H') return void w.overview();
-    if (k === 'c' || k === 'C') {
-      if (w.view === 'constellation') return void this.toCity();
-      const fi = this.sel ?? (this.seek !== null ? this.model?.fnAt(this.seek) ?? -1 : -1);
-      if (fi !== null && fi >= 0) return void this.openGraph(fi);
-      return;
-    }
+    if ((k === 't' || k === 'T') && !e.repeat) return this.startTour();
+    if ((k === 'h' || k === 'H') && !e.repeat) return this.showOverview();
     if (k === 'Enter') {
-      const fi = this.sel ?? (this.seek !== null ? this.model?.fnAt(this.seek) ?? -1 : -1);
-      if (fi !== null && fi >= 0 && w.view === 'function' && w.func?.selectedBlock && !w.engine.presenting) {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (w.view === 'function' && w.func?.selectedBlock && this.sel !== null && !this.busy) {
         const addr = w.func.selectedBlock.addr;
+        const fi = this.sel;
         return void this.exclusive(() => this.openRoom(fi, addr, 'warp'));
       }
-      if (fi !== null && fi >= 0 && w.view !== 'function') return void this.openCore(fi);
+      if (w.view !== 'function') this.requestView('core');
       return;
     }
     if (['1', '2', '3'].includes(k) && w.view === 'city' && this.sel !== null) {
@@ -1514,7 +1665,7 @@ class App {
       audio.blip(500 + this.depth * 200, 0.06, 'triangle', 0.04);
       return;
     }
-    if (w.view === 'function') {
+    if (w.view === 'function' && !this.busy) {
       if (k.startsWith('Arrow')) return (e.preventDefault(), this.flowStep(k));
       if (k === 'j' || k === 'J') return this.stepInstr(1);
       if (k === 'k' || k === 'K') return this.stepInstr(-1);

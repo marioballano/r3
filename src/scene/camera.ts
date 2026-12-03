@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import gsap from 'gsap';
+import { audio } from '../audio/audio';
 import type { Engine } from './engine';
 
 export type CamMode = 'orbit' | 'drone' | 'walk';
@@ -26,6 +27,9 @@ export class CameraRig {
   private jumpSpeed = 0;
   private jump = 0;
   private jumpQueued = false;
+  private stepPhase = 0;
+  private headSway = 0;
+  private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   walkFloor = 1.55;
   walkBlocked = false;
   private floating = false;
@@ -89,7 +93,7 @@ export class CameraRig {
         return;
       }
       if (this.mode === 'walk' && !['w', 'a', 's', 'd', 'shift'].includes(k) && !(this.floating && k === 'q')) return;
-      if (['w', 'a', 's', 'd', 'q', 'e', 'shift', ' ', 'c'].includes(k)) {
+      if (['w', 'a', 's', 'd', 'q', 'e', 'shift', ' '].includes(k)) {
         this.keys.add(k);
         e.preventDefault();
       }
@@ -108,7 +112,7 @@ export class CameraRig {
       let dx = e.movementX;
       let dy = e.movementY;
       if (!this.locked) {
-        if (this.mode === 'drone' && e.target !== canvas && !this.dragging) {
+        if (e.target !== canvas && !this.dragging) {
           this.lastMouse = null;
           return;
         }
@@ -160,7 +164,9 @@ export class CameraRig {
 
   private typing(e: KeyboardEvent) {
     const t = e.target as HTMLElement;
-    return t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable || e.ctrlKey || e.metaKey || e.altKey;
+    return t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable
+      || (e.key === ' ' && t instanceof Element && !!t.closest('button, a[href], summary'))
+      || e.ctrlKey || e.metaKey || e.altKey;
   }
 
   get locked() {
@@ -219,6 +225,7 @@ export class CameraRig {
     this.vel.set(0, 0, 0);
     this.jump = this.jumpSpeed = 0;
     this.jumpQueued = false;
+    this.stepPhase = this.headSway = 0;
     this.lastMouse = null;
   }
 
@@ -244,7 +251,7 @@ export class CameraRig {
   }
 
   lock() {
-    if (this.inputPaused || !this.canvas.requestPointerLock || this.locked || this.lockingPointer) return;
+    if (this.engine.presenting || this.inputPaused || !this.canvas.requestPointerLock || this.locked || this.lockingPointer) return;
     this.lockingPointer = true;
     try {
       const r = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
@@ -252,6 +259,17 @@ export class CameraRig {
     } catch {
       this.lockingPointer = false;
     }
+  }
+
+  walkStride(distance: number, dt: number, speed: number, sprint: boolean) {
+    const pace = dt > 0 ? Math.min(1, distance / (dt * speed)) : 0;
+    const moving = pace > 0.08;
+    if (moving) {
+      const step = Math.floor(this.stepPhase);
+      this.stepPhase = (this.stepPhase + dt * pace / (sprint ? 0.32 : 0.48)) % 2;
+      if (Math.floor(this.stepPhase) !== step) audio.footstep(sprint);
+    }
+    this.headSway = THREE.MathUtils.damp(this.headSway, moving ? Math.sqrt(pace) : 0, 14, dt);
   }
 
   update(dt: number) {
@@ -268,6 +286,8 @@ export class CameraRig {
     const sprint = k.has('shift');
     const corridorSpeed = walking ? this.corridorSpeed() : undefined;
     const corridor = corridorSpeed !== undefined;
+    const startX = cam.position.x;
+    const startZ = cam.position.z;
     if (corridor && !this.corridorActive) {
       const heading = this.walkHeading(cam.position, 1);
       const alignment = heading ? -Math.sin(this.yaw) * heading.x - Math.cos(this.yaw) * heading.z : 0;
@@ -300,13 +320,13 @@ export class CameraRig {
     if (k.has('a') || (walking && sprint && k.has('arrowleft'))) want.sub(right);
     if (!walking) {
       if (k.has('e') || k.has(' ')) want.y += 1;
-      if (k.has('q') || k.has('c')) want.y -= 1;
+      if (k.has('q')) want.y -= 1;
     } else if (this.floating) {
       if (k.has(' ')) want.y += 1;
       if (k.has('q')) want.y -= 1;
     }
+    const speed = walking ? (sprint ? SPRINT_SPEED : WALK_SPEED) * (corridorSpeed ?? 1) : this.speed * (sprint ? 4 : 1);
     if (want.lengthSq() > 0) {
-      const speed = walking ? (sprint ? SPRINT_SPEED : WALK_SPEED) * (corridorSpeed ?? 1) : this.speed * (sprint ? 4 : 1);
       want.normalize().multiplyScalar(speed);
     }
     this.vel.lerp(want, 1 - Math.exp(-dt * (walking ? 17 : 6)));
@@ -337,14 +357,15 @@ export class CameraRig {
         this.walkCollision(cam.position, from);
       }
       this.vel.copy(velocity);
+      const grounded = !this.floating && !this.jump && !this.walkBlocked && !this.inputPaused;
+      this.walkStride(grounded ? Math.hypot(cam.position.x - startX, cam.position.z - startZ) : 0, dt, speed, sprint);
     } else {
       cam.position.addScaledVector(this.vel, dt);
       this.collide(cam.position);
     }
-    cam.rotation.set(0, 0, 0);
-    cam.rotation.order = 'YXZ';
-    cam.rotation.y = this.yaw;
-    cam.rotation.x = this.pitch;
+    const sway = walking && !this.reducedMotion.matches ? this.headSway : 0;
+    const cycle = this.stepPhase * Math.PI;
+    cam.rotation.set(this.pitch - Math.cos(cycle * 2) * 0.009 * sway, this.yaw, Math.sin(cycle) * 0.007 * sway, 'YXZ');
     if (this.vel.lengthSq() > 1) this.engine.touch();
   }
 

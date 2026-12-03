@@ -143,12 +143,15 @@ export class Inspector {
     const acts = h('div', { class: 'ins-acts' });
     const mk = (label: string, title: string, fn: () => void) => {
       const b = h('button', { class: 'ins-act', title }, label);
-      b.onclick = fn;
+      b.onclick = (event) => {
+        if (event.detail) b.blur();
+        fn();
+      };
       acts.append(b);
     };
     mk('◎ FOCUS', 'call graph in the city (click tower)', () => this.host.focus(this.fi));
     mk('✶ GRAPH', 'call-graph constellation (C)', () => this.host.constellation(this.fi));
-    mk('◈ CORE', 'control-flow core (Enter)', () => this.host.core(this.fi, this.seek ?? undefined));
+    mk('◈ CORE', 'control-flow core (V)', () => this.host.core(this.fi, this.seek ?? undefined));
     const close = h('button', { class: 'ins-close', title: 'close (I)' }, '✕');
     close.onclick = () => this.toggle(false);
     this.head.append(close, name, meta, acts);

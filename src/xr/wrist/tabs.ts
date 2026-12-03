@@ -1,4 +1,5 @@
 import type { Model } from '../../model';
+import type { NavEntry } from '../../nav';
 import { hex } from '../../types';
 import type { Row } from './screen';
 
@@ -127,9 +128,10 @@ const nav: Tab = {
   },
 };
 
-/** label for a history entry (the same icons as the desktop breadcrumbs) */
-export function historyLabel(view: keyof typeof ICON, name: string | null) {
-  return `${ICON[view]} ${name ? short(name) : 'city'}`;
+/** Label for a history entry. */
+export function historyLabel(entry: NavEntry, name: string | null) {
+  const view = entry.map ? 'Map' : entry.walking ? 'Walk' : ICON[entry.view];
+  return `${view}${entry.drone ? ' (Drone)' : ''} ${name ? short(name) : 'city'}`;
 }
 
 const help: Tab = {
@@ -138,18 +140,19 @@ const help: Tab = {
     const lines = !c.walking
       ? [
           'trigger  select · 2× dive in',
-          'A core  B back  X graph  Y scale',
+          c.view === 'function' ? 'A visit room  B back  X graph' : 'A core  B back  X graph  Y scale',
           'L stick fly · grip boost',
           'R stick turn · rise / sink',
           c.view === 'function' ? 'R grip + flick  walk the flow' : 'L click depth  R click overview',
-          c.view === 'city' ? 'R grip + A  walk the streets' : '',
+          'R grip + A  walk the streets',
         ]
       : [
           'L stick walk · grip run',
           c.room?.zeroGravity ? 'R stick turn · rise / sink' : 'R stick turn',
           c.inside ? 'A take the exit you face' : 'walk through a lit arch to enter',
-          c.inside ? 'B back to the street' : 'A enter the door in front',
-          c.inside ? '' : 'B or R grip + A  back to orbit',
+          c.inside ? 'B previous view' : 'A enter the door in front',
+          c.inside ? '' : 'B previous view · R grip + A orbit',
+          'X call graph',
         ];
     return {
       head: [
