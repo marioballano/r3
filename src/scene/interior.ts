@@ -4,7 +4,7 @@ import type { Model } from '../model';
 import { hex, type Block, type FnGraph } from '../types';
 import { EDGE_COLORS, opColor } from './funcview';
 import { textTexture } from './labels';
-import { archFrameGeometry, archHalfWidthAt, STREET_ARCH, wallAboveArch } from './doorway';
+import { doorFrameGeometry, archHalfWidthAt, STREET_ARCH, wallAboveArch, type DoorOpening } from './doorway';
 import { addByteRain } from './byterain';
 
 export const EYE_HEIGHT = 1.55;
@@ -13,7 +13,8 @@ const ROOM_HEIGHT = 4.7;
 const FLOOR_HEIGHT = 6;
 export const DOOR_WIDTH = 1.8;
 export const DOOR_HEIGHT = 2.65;
-const ROOM_DOOR = { halfWidth: DOOR_WIDTH / 2, height: DOOR_HEIGHT };
+const ROOM_DOOR: DoorOpening = { halfWidth: DOOR_WIDTH / 2, height: DOOR_HEIGHT, arched: false };
+export const ROOM_ARCH: DoorOpening = { ...ROOM_DOOR, arched: true };
 const SWITCH_DOOR_RADIUS = 1.21;
 const DOOR_SPACING = 3.3;
 const BACK_COLOR = new THREE.Color(0xf1acff);
@@ -95,6 +96,7 @@ export interface RoomExit {
   lift: number;
   elevator: boolean;
   radius?: number;
+  opening: DoorOpening;
   slide: boolean;
   light: THREE.MeshBasicMaterial;
   color: THREE.Color;
@@ -105,7 +107,7 @@ export interface RoomExit {
 export type RoomDoorway = Pick<RoomExit, 'x' | 'y' | 'z' | 'nx' | 'nz' | 'radius'>;
 
 export interface RoomArrival {
-  doorway?: RoomDoorway & Pick<RoomExit, 'color' | 'slide' | 'elevator'>;
+  doorway?: RoomDoorway & Pick<RoomExit, 'opening' | 'color' | 'slide' | 'elevator'>;
   pose?: { pos: THREE.Vector3; target: THREE.Vector3 };
 }
 
@@ -167,10 +169,6 @@ function roomHalfDepth(lines: number, exits: Edge[]) {
   return Math.max(6.3, Math.max(Math.ceil(lines / 20), slides) * DOOR_SPACING / 2 + 1);
 }
 
-function doorSize(street: boolean) {
-  return street ? STREET_ARCH : ROOM_DOOR;
-}
-
 function caseLabel(value: number) {
   if (!Number.isInteger(value) || value < 32 || value > 126) return `CASE ${value}`;
   const character = value === 32 ? 'SPACE' : JSON.stringify(String.fromCharCode(value));
@@ -184,7 +182,7 @@ function sphereFront(radius: number, x: number, y: number) {
 function sphereDoorMask(radius: number, exits: RoomExit[]) {
   const width = 1024, height = 512;
   const pixels = new Uint8Array(width * height * 4).fill(255);
-  const openings = exits.map((exit) => ({ exit, ...doorSize(!exit.edge && !exit.destination) }));
+  const openings = exits.map((exit) => ({ exit, ...exit.opening }));
   for (let row = 0; row < height; row++) {
     const theta = Math.PI * (1 - (row + 0.5) / height);
     const y = Math.cos(theta) * radius + EYE_HEIGHT;
@@ -405,7 +403,8 @@ export class BlockRoom {
     const light = new THREE.MeshBasicMaterial({ color: color.clone().multiplyScalar(0.83) });
     const circular = this.zeroGravity && edge?.kind === 'case';
     const slide = edge?.kind === 'case' && !circular;
-    const { halfWidth, height } = doorSize(!edge && !back);
+    const opening = edge ? ROOM_DOOR : back ? ROOM_ARCH : STREET_ARCH;
+    const { halfWidth, height } = opening;
     const rotation = Math.atan2(-nx, -nz);
     const portal = new THREE.Group();
     portal.rotation.y = rotation;
@@ -423,33 +422,21 @@ export class BlockRoom {
       const ring = new THREE.Mesh(geometry, light);
       ring.name = 'Switch door ring';
       portal.add(ring);
-    } else if (edge) {
-      // Rectangular frames and their landing strips share a light so the selected route brightens.
-      for (const side of [-1, 1]) {
-        const jamb = new THREE.Mesh(this.unit, light);
-        jamb.position.set(side * DOOR_WIDTH / 2, DOOR_HEIGHT / 2, 0.06);
-        jamb.scale.set(0.1, DOOR_HEIGHT, 0.16);
-        portal.add(jamb);
-      }
-      const beam = new THREE.Mesh(this.unit, light);
-      beam.position.set(0, DOOR_HEIGHT, 0.06);
-      beam.scale.set(DOOR_WIDTH + 0.1, 0.105, 0.16);
-      portal.add(beam);
     } else {
-      const arch = new THREE.Mesh(archFrameGeometry(halfWidth, height), light);
-      arch.name = 'Door arch';
-      portal.add(arch);
+      const frame = new THREE.Mesh(doorFrameGeometry(opening), light);
+      frame.name = 'Door frame';
+      portal.add(frame);
     }
     if (!circular) {
       const ramp = new THREE.Mesh(this.unit, this.trim);
-      ramp.position.set(0, slide ? 0.04 : 0.014, slide ? 1.03 : 0.43);
-      ramp.scale.set(halfWidth * 2 - 0.12, slide ? 0.23 : 0.035, slide ? 2.18 : 0.86);
+      ramp.position.set(0, slide ? 0.04 : 0.014, slide ? 1.03 : 0.34);
+      ramp.scale.set(halfWidth * 2 - 0.045, slide ? 0.23 : 0.035, slide ? 2.18 : 1.04);
       if (slide) ramp.rotation.x = -0.30;
       portal.add(ramp);
       for (const side of [-1, 1]) {
         const strip = new THREE.Mesh(this.unit, light);
         strip.position.set(side * (halfWidth - 0.14), slide ? 0.38 : 0.044, slide ? 1.03 : 0.44);
-        strip.scale.set(0.065, slide ? 0.13 : 0.025, slide ? 2.16 : 0.85);
+        strip.scale.set(0.045, slide ? 0.13 : 0.025, slide ? 2.16 : 0.85);
         if (slide) strip.rotation.x = -0.30;
         portal.add(strip);
       }
@@ -464,7 +451,7 @@ export class BlockRoom {
     this.sign([{ text: title, color: '#' + color.getHexString() }, { text: trimText(endpoint, 29), color: '#f0eeff' }],
       x - nx * 0.13, titleY, titleZ, rotation, 0.205, DOOR_SPACING - 0.17);
     this.exits.push({ edge, label: title, endpoint, x, y, z, nx, nz, lift, elevator, radius: circular ? SWITCH_DOOR_RADIUS : undefined,
-      slide, light, color, frame: portal, destination });
+      opening, slide, light, color, frame: portal, destination });
   }
 
   private wallWithDoors(nx: number, nz: number) {
@@ -479,7 +466,7 @@ export class BlockRoom {
     let start = -span;
     for (const exit of this.exits.filter((e) => e.nx === nx && e.nz === nz)) {
       const center = nx ? exit.z : exit.x;
-      const { halfWidth, height } = doorSize(!exit.edge && !exit.destination);
+      const { halfWidth, height } = exit.opening;
       put(start, center - halfWidth, 0, ROOM_HEIGHT);
       if (exit.edge) put(center - halfWidth, center + halfWidth, height, ROOM_HEIGHT);
       else {
@@ -527,7 +514,8 @@ export class BlockRoom {
 
   setBlockBytes(dump: string) {
     if (this.disposed || this.wallBytes) return;
-    this.wallBytes = addByteRain(this.wall, dump, this.group.position, this.zeroGravity ? this.halfDepth : 0);
+    this.wallBytes = addByteRain(this.wall, dump, this.group.position, new THREE.Vector2(this.halfWidth, this.halfDepth),
+      this.zeroGravity ? this.halfDepth : 0);
   }
 
   setSummary(text: string) {
@@ -607,7 +595,7 @@ export class BlockRoom {
       const across = exit.nx ? at.z + t * direction.z - exit.z : at.x + t * direction.x - exit.x;
       if (t < 0) return false;
       if (exit.radius) return Math.hypot(across, y - EYE_HEIGHT) <= exit.radius;
-      return y >= 0 && y <= 3.46 && Math.abs(across) <= doorSize(!exit.edge && !exit.destination).halfWidth;
+      return y >= 0 && y <= 3.46 && Math.abs(across) <= exit.opening.halfWidth;
     });
   }
 
@@ -623,7 +611,7 @@ export class BlockRoom {
       if (dx * e.nx + dz * e.nz < -reach) return false;
       const across = e.nx ? dz : dx;
       if (e.radius) return Math.hypot(across, y - e.y) < e.radius - WALK_RADIUS;
-      const { halfWidth, height } = doorSize(!e.edge && !e.destination);
+      const { halfWidth, height } = e.opening;
       const localY = y - e.y + EYE_HEIGHT;
       const widthAtY = e.edge ? halfWidth : archHalfWidthAt(localY, halfWidth, height);
       const fits = this.zeroGravity ? Math.abs(y - e.y) < 0.98 : e.slide || localY < height;
@@ -692,12 +680,15 @@ export class BlockRoom {
     const lines = items.map((word) => ({ text: trimText(word.text, 33), color: word.site === undefined ? '#c5fbff' : '#ffc3f5' }));
     const texture = textTexture(lines, 'transparent', 30);
     const height = lines.length * 0.19 + 0.09;
-    const width = Math.min(exit.radius ? 1.88 : DOOR_WIDTH - 0.17, texture.image.width / texture.image.height * height);
+    const opening = exit.opening;
+    const y = exit.radius ? EYE_HEIGHT + 0.54 : opening.height - (opening.arched ? 0.64 : 0.36);
+    const halfWidth = opening.arched ? archHalfWidthAt(y + height / 2, opening.halfWidth, opening.height) : opening.halfWidth;
+    const width = Math.min(exit.radius ? 1.88 : halfWidth * 2 - 0.17, texture.image.width / texture.image.height * height);
     const label = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicMaterial({
       map: texture, color: new THREE.Color().multiplyScalar(1.25), transparent: true, depthWrite: false, toneMapped: false,
     }));
     label.name = 'Destination pdsb';
-    label.position.set(0, exit.radius ? EYE_HEIGHT + 0.54 : DOOR_HEIGHT - 0.36, 0.24);
+    label.position.set(0, y, exit.radius ? 0.24 : 0.075);
     label.renderOrder = 1;
     exit.frame.add(label);
   }

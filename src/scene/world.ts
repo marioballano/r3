@@ -13,10 +13,10 @@ import { FuncView } from './funcview';
 import { FocusLayer } from './focus';
 import { Constellation } from './constellation';
 import { CameraRig } from './camera';
-import { BlockRoom, DOOR_HEIGHT, DOOR_WIDTH, EYE_HEIGHT, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
+import { BlockRoom, EYE_HEIGHT, ROOM_ARCH, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
 import { DoorNames } from './doornames';
 import { LabelField } from './labels';
-import { archFrameGeometry, archHalfWidthAt, STREET_ARCH } from './doorway';
+import { doorFrameGeometry, archHalfWidthAt, STREET_ARCH, type DoorOpening } from './doorway';
 import { DoorSightline, EntranceVista, FacadeStrings, PassageRoomView } from './entryvista';
 import { isDirectPassage, WalkPassage, type PassageEnd } from './passage';
 import { globals } from '../shaders/common';
@@ -342,7 +342,7 @@ export class World {
       (this.entrances.material as THREE.Material).dispose();
       this.entrances.dispose();
     }
-    const rim = archFrameGeometry(STREET_ARCH.halfWidth, STREET_ARCH.height);
+    const rim = doorFrameGeometry(STREET_ARCH);
     const sill = new THREE.BoxGeometry(STREET_ARCH.halfWidth * 2 + 0.12, 0.035, 0.45).translate(0, 0.015, 0.18);
     const flatSill = sill.toNonIndexed();
     const entrance = mergeGeometries([rim, flatSill]);
@@ -1207,14 +1207,15 @@ export class World {
     this.doorway = null;
   }
 
-  private roomEnd(room: BlockRoom, exit: RoomDoorway): PassageEnd {
-    return { eye: room.doorwayPosition(exit), outward: new THREE.Vector3(exit.nx, 0, exit.nz), radius: exit.radius };
+  private roomEnd(room: BlockRoom, exit: RoomDoorway & { opening: DoorOpening }): PassageEnd {
+    return { eye: room.doorwayPosition(exit), outward: new THREE.Vector3(exit.nx, 0, exit.nz), opening: exit.opening, radius: exit.radius };
   }
 
   private streetEnd(tower: Tower): PassageEnd {
     return {
       eye: tower.pos.clone().add(new THREE.Vector3(0, EYE_HEIGHT, tower.width / 2)),
       outward: new THREE.Vector3(0, 0, -1),
+      opening: STREET_ARCH,
     };
   }
 
@@ -1252,6 +1253,7 @@ export class World {
         end = {
           eye: plan.position(block.addr).add(new THREE.Vector3(door.x, door.y, door.z)),
           outward: new THREE.Vector3(door.nx, 0, door.nz),
+          opening: returnDoor?.opening ?? ROOM_ARCH,
           radius: door.radius,
         };
       } else if (!exit.edge && tower) end = this.streetEnd(tower);
@@ -1262,8 +1264,8 @@ export class World {
       const route = new WalkPassage(start, end, style.color, style.slide, style.elevator, !!returnDoor);
       const base = start.eye.clone();
       base.y -= start.radius ?? EYE_HEIGHT;
-      const sightline = new DoorSightline(base, start.outward, start.radius ?? DOOR_WIDTH / 2,
-        start.radius ? start.radius * 2 : DOOR_HEIGHT, 0);
+      const sightline = new DoorSightline(base, start.outward, start.radius ?? start.opening.halfWidth,
+        start.radius ? start.radius * 2 : start.opening.height, 0);
       this.roomCorridors.set(exit, { route, sightline });
       this.engine.scene.add(route.group);
     }

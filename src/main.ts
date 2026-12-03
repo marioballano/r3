@@ -63,6 +63,7 @@ const KEYS_HELP: [string, string][] = [
   ['↓ →  ↑ ←', 'core: follow fall-through / taken branch · predecessor / step back'],
   ['J K', 'core: next / previous instruction'],
   ['F', 'toggle Drone in City or either graph · from a building, fly out to City'],
+  ['L', 'lock or free the cursor in Walk and Drone · right-drag to look while free'],
   ['WASD / Space', 'Walk: move, Shift to sprint, Space to jump · Drone: Q/E down/up, hold right mouse to look'],
   ['E / Enter / ← →', 'Walk: use a nearby door or choose a room exit and travel'],
   ['Tab / ⇧ Tab', 'City or street: switch to the next / previous open binary'],
@@ -769,7 +770,7 @@ class App {
     if (history === 'push' && from) trail.push({
       fi: from.plan.fi, addr: from.block.addr, pose: w.cameraFrame(),
       doorway: exit ? { x: exit.x, y: exit.y, z: exit.z, nx: exit.nx, nz: exit.nz, radius: exit.radius,
-        color: exit.color, slide: exit.slide, elevator: exit.elevator } : undefined,
+        opening: exit.opening, color: exit.color, slide: exit.slide, elevator: exit.elevator } : undefined,
     });
     if (history === 'back') trail.pop();
     w.rig.walkBlocked = true;

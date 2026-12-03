@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Model } from '../model';
 import type { Tower } from './city';
-import { DOOR_HEIGHT, DOOR_WIDTH, EYE_HEIGHT, type BlockRoom } from './interior';
+import { EYE_HEIGHT, type BlockRoom } from './interior';
 import type { PassageEnd } from './passage';
 import { textTexture } from './labels';
 import { STREET_ARCH } from './doorway';
@@ -75,8 +75,8 @@ export class PassageRoomView {
   constructor(private room: BlockRoom, private door: PassageEnd) {
     const base = door.eye.clone();
     base.y -= door.radius ?? EYE_HEIGHT;
-    this.sightline = new DoorSightline(base, door.outward.clone().negate(), door.radius ?? DOOR_WIDTH / 2,
-      door.radius ? door.radius * 2 : DOOR_HEIGHT, 0.02);
+    this.sightline = new DoorSightline(base, door.outward.clone().negate(), door.radius ?? door.opening.halfWidth,
+      door.radius ? door.radius * 2 : door.opening.height, 0.02);
   }
 
   update(eye: THREE.Vector3, nearDoor: boolean) {

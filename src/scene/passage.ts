@@ -1,22 +1,16 @@
 import * as THREE from 'three';
-import { globals } from '../shaders/common';
 import { DOOR_HEIGHT, DOOR_WIDTH, EYE_HEIGHT, LiftDoors, WALK_RADIUS } from './interior';
+import type { DoorOpening } from './doorway';
 
 export interface PassageEnd {
   eye: THREE.Vector3;
   outward: THREE.Vector3;
+  opening: DoorOpening;
   radius?: number;
 }
 
 const HALF_WIDTH = DOOR_WIDTH / 2;
 const HEIGHT = DOOR_HEIGHT;
-const BEVEL = 0.20;
-const CROSS_SECTION = [
-  [-HALF_WIDTH + BEVEL, 0], [HALF_WIDTH - BEVEL, 0],
-  [HALF_WIDTH, BEVEL], [HALF_WIDTH, HEIGHT - BEVEL],
-  [HALF_WIDTH - BEVEL, HEIGHT], [-HALF_WIDTH + BEVEL, HEIGHT],
-  [-HALF_WIDTH, HEIGHT - BEVEL], [-HALF_WIDTH, BEVEL],
-];
 
 export function isDirectPassage(start: PassageEnd, end: PassageEnd) {
   return start.eye.distanceToSquared(end.eye) < 0.01;
@@ -61,26 +55,34 @@ function corridorGeometry(positions: number[]) {
 
 function corridorShell(path: THREE.Vector3[], start: PassageEnd, end: PassageEnd, color: THREE.Color, sampleLength: number) {
   const positions: number[] = [];
-  const coords: number[] = [];
+  const heights: number[] = [];
   const indices: number[] = [];
   const last = path.length - 1;
-  const corners = CROSS_SECTION.length;
-  let distance = 0;
+  const segments = start.opening.arched || end.opening.arched ? 32 : 1;
+  const ceiling = Array.from({ length: segments + 1 }, (_, i) => {
+    const angle = Math.PI * i / segments;
+    return { across: Math.cos(angle), inset: 1 - Math.sin(angle) };
+  });
+  const corners = ceiling.length + 2;
+  const blendDistance = Math.min(1.4, last * sampleLength / 2);
   for (const [i, point] of path.entries()) {
     const tangent = i === 0 ? start.outward : i === last ? end.outward.clone().negate()
       : path[i + 1].clone().sub(path[i - 1]).setY(0).normalize();
-    if (i) distance += point.distanceTo(path[i - 1]);
-    // The full tunnel meets the sphere's circular opening, then narrows to the usual cross section.
-    const startRadius = (start.radius ?? 0) * (1 - THREE.MathUtils.smoothstep(i * sampleLength, 0, 1.4));
-    const endRadius = (end.radius ?? 0) * (1 - THREE.MathUtils.smoothstep((last - i) * sampleLength, 0, 1.4));
-    const radius = Math.max(startRadius, endRadius);
-    const widthScale = Math.max(1, radius / HALF_WIDTH);
-    const heightScale = Math.max(1, (EYE_HEIGHT + radius) / HEIGHT);
-    for (const [across, rise] of CROSS_SECTION) {
-      positions.push(point.x - tangent.z * across * widthScale, point.y - EYE_HEIGHT + rise * heightScale,
-        point.z + tangent.x * across * widthScale);
-      coords.push(across / HALF_WIDTH, rise, distance);
-    }
+    const door = i <= last / 2 ? start : end;
+    const blend = 1 - THREE.MathUtils.smoothstep(Math.min(i, last - i) * sampleLength, 0, blendDistance);
+    // Let the shell meet the full aperture behind the trim, then blend into the regular tunnel.
+    const doorWidth = door.radius ?? door.opening.halfWidth;
+    const doorHeight = door.radius ? EYE_HEIGHT + door.radius : door.opening.height;
+    const halfWidth = THREE.MathUtils.lerp(HALF_WIDTH, doorWidth + 0.035, blend);
+    const height = THREE.MathUtils.lerp(HEIGHT, doorHeight + 0.035, blend);
+    const curve = door.opening.arched ? doorWidth * blend : 0;
+    const vertex = (across: number, rise: number) => {
+      positions.push(point.x - tangent.z * across, point.y - EYE_HEIGHT + rise, point.z + tangent.x * across);
+      heights.push(rise / height);
+    };
+    vertex(-halfWidth, 0);
+    vertex(halfWidth, 0);
+    for (const { across, inset } of ceiling) vertex(across * halfWidth, height - curve * inset);
     if (!i) continue;
     for (let corner = 0; corner < corners; corner++) {
       const a = (i - 1) * corners + corner;
@@ -89,32 +91,23 @@ function corridorShell(path: THREE.Vector3[], start: PassageEnd, end: PassageEnd
     }
   }
   const geometry = corridorGeometry(positions);
-  geometry.setAttribute('passageCoord', new THREE.Float32BufferAttribute(coords, 3));
+  geometry.setAttribute('passageHeight', new THREE.Float32BufferAttribute(heights, 1));
   geometry.setIndex(indices);
   const material = new THREE.MeshBasicMaterial({ color });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'Corridor shell';
   material.onBeforeCompile = (shader) => {
-    shader.uniforms.uPassageTime = globals.uTime;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vPassage;
-        attribute vec3 passageCoord;`)
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n vPassage = passageCoord;');
+        varying float vPassageHeight;
+        attribute float passageHeight;`)
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n vPassageHeight = passageHeight;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vPassage;\nuniform float uPassageTime;')
+      .replace('#include <common>', '#include <common>\nvarying float vPassageHeight;')
       .replace('#include <opaque_fragment>', /* glsl */ `
-        // Paint light on the shell to avoid overlapping geometry and hard rail edges.
-        float rise = vPassage.y;
-        float inset = 1.0 - abs(vPassage.x);
-        float railDist = min(abs(rise - 0.24), abs(rise - ${HEIGHT - 0.24}));
-        float halo = exp(-45.0 * railDist * railDist);
-        float rail = 1.0 - smoothstep(0.009, 0.05 + fwidth(rise), railDist);
-        float wave = pow(0.5 + 0.5 * cos(vPassage.z * 1.65 - uPassageTime * 3.1), 4.0);
-        vec3 light = mix(diffuseColor.rgb, vec3(0.36, 0.74, 1.0), wave * 0.38);
-        vec3 shell = mix(vec3(0.015, 0.025, 0.045), vec3(0.023, 0.039, 0.067), exp(-1.6 * inset));
-        shell += light * exp(-7.0 * inset) * (halo * (0.12 + 0.16 * wave) + rail * (0.11 + 0.34 * wave));
-        outgoingLight = shell;
+        float bounce = 1.0 - smoothstep(0.0, 0.68, vPassageHeight);
+        outgoingLight = mix(vec3(0.015, 0.024, 0.044), vec3(0.026, 0.039, 0.063), bounce)
+          + diffuseColor.rgb * (0.012 + 0.032 * bounce);
         #include <opaque_fragment>`);
   };
   return mesh;
@@ -177,15 +170,21 @@ export class WalkPassage {
   private addChevrons(path: THREE.Vector3[]) {
     const points: number[] = [];
     const spacing = Math.max(2, Math.round(this.samplesPerUnit * 2.8));
-    for (let i = 1; i < path.length - 1; i += spacing) {
-      const direction = path[i + 1].clone().sub(path[i - 1]).normalize();
-      const side = new THREE.Vector3(-direction.z, 0, direction.x).normalize();
-      const tail = raise(path[i], 0.045 - EYE_HEIGHT);
-      const tip = tail.clone().addScaledVector(direction, 0.48);
-      for (const arm of [-1, 1]) {
-        const end = tail.clone().addScaledVector(side, arm * 0.35);
-        appendRibbon(points, [[end, end.clone().addScaledVector(direction, 0.11)], [tip, tip.clone().addScaledVector(direction, 0.11)]]);
+    const span = Math.max(1, Math.round(this.samplesPerUnit * 0.55));
+    for (let i = 1; i + span < path.length - 1; i += spacing) {
+      const left: THREE.Vector3[][] = [];
+      const right: THREE.Vector3[][] = [];
+      for (let step = 0; step <= span; step++) {
+        const row = i + step;
+        const direction = path[row + 1].clone().sub(path[row - 1]);
+        const side = new THREE.Vector3(-direction.z, 0, direction.x).normalize();
+        const center = raise(path[row], 0.045 - EYE_HEIGHT);
+        const width = 0.35 * (1 - step / span);
+        left.push([center.clone().addScaledVector(side, -width - 0.08), center.clone().addScaledVector(side, -width)]);
+        right.push([center.clone().addScaledVector(side, width), center.clone().addScaledVector(side, width + 0.08)]);
       }
+      appendRibbon(points, left);
+      appendRibbon(points, right);
     }
     const arrows = new THREE.Mesh(corridorGeometry(points), new THREE.MeshBasicMaterial({ color: 0x63edff, side: THREE.DoubleSide }));
     arrows.name = 'Corridor direction chevrons';

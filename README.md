@@ -143,6 +143,7 @@ The switcher at the bottom shows the current view and lets you jump directly to 
 | `↓ → ↑ ←`, `J` `K` | core: walk the control flow / step instructions |
 | `Ctrl K`, `/` | search everything |
 | `F` | toggle drone flight in City or either graph. From a building or the room map, fly out to City |
+| `L` | lock or free the cursor in Walk and Drone. Right-drag to look while the cursor is free |
 | `WASD` or `↑ ↓`, `Shift` + `WASD` or arrows, `Space` | walk, sprint, jump |
 | `E` or `Enter` on foot | enter a nearby building or take the room exit you face. `← →` selects a room exit |
 | `Tab` / `Shift Tab` | City or street: switch to the next or previous open binary |

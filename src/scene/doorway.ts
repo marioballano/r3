@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 
-export const STREET_ARCH = { halfWidth: 0.67, height: 2.08 };
+export interface DoorOpening {
+  halfWidth: number;
+  height: number;
+  arched: boolean;
+}
+
+export const STREET_ARCH: DoorOpening = { halfWidth: 0.67, height: 2.08, arched: true };
+const ARCH_SEGMENTS = 32;
 
 export function archHalfWidthAt(y: number, halfWidth: number, height: number) {
   if (y < 0 || y >= height) return 0;
@@ -8,20 +15,32 @@ export function archHalfWidthAt(y: number, halfWidth: number, height: number) {
   return Math.sqrt(halfWidth * halfWidth - rise * rise);
 }
 
-export function archFrameGeometry(halfWidth: number, height: number) {
+export function doorFrameGeometry({ halfWidth, height, arched }: DoorOpening) {
   const spring = height - halfWidth;
   const outer = halfWidth + 0.08;
+  // Cover the wall's cut edge so the inner faces cannot occupy the same plane.
+  const inner = halfWidth - 0.025;
   const shape = new THREE.Shape();
   shape.moveTo(-outer, 0);
-  shape.lineTo(-outer, spring);
-  shape.absarc(0, spring, outer, Math.PI, 0, true);
+  if (arched) {
+    shape.lineTo(-outer, spring);
+    shape.absarc(0, spring, outer, Math.PI, 0, true);
+  } else {
+    shape.lineTo(-outer, height + 0.08);
+    shape.lineTo(outer, height + 0.08);
+  }
   shape.lineTo(outer, 0);
-  shape.lineTo(halfWidth, 0);
-  shape.lineTo(halfWidth, spring);
-  shape.absarc(0, spring, halfWidth, 0, Math.PI, false);
-  shape.lineTo(-halfWidth, 0);
+  shape.lineTo(inner, 0);
+  if (arched) {
+    shape.lineTo(inner, spring);
+    shape.absarc(0, spring, inner, 0, Math.PI, false);
+  } else {
+    shape.lineTo(inner, height - 0.025);
+    shape.lineTo(-inner, height - 0.025);
+  }
+  shape.lineTo(-inner, 0);
   shape.closePath();
-  return new THREE.ExtrudeGeometry(shape, { depth: 0.12, bevelEnabled: false, curveSegments: 16 }).translate(0, 0, -0.06);
+  return new THREE.ExtrudeGeometry(shape, { depth: 0.12, bevelEnabled: false, curveSegments: ARCH_SEGMENTS }).translate(0, 0, -0.06);
 }
 
 export function wallAboveArch(halfWidth: number, height: number, wallHeight: number) {
@@ -32,5 +51,5 @@ export function wallAboveArch(halfWidth: number, height: number, wallHeight: num
   shape.lineTo(halfWidth, wallHeight);
   shape.lineTo(-halfWidth, wallHeight);
   shape.closePath();
-  return new THREE.ExtrudeGeometry(shape, { depth: 0.18, bevelEnabled: false, curveSegments: 16 }).translate(0, 0, -0.09);
+  return new THREE.ExtrudeGeometry(shape, { depth: 0.18, bevelEnabled: false, curveSegments: ARCH_SEGMENTS }).translate(0, 0, -0.09);
 }

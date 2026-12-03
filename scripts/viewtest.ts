@@ -62,6 +62,20 @@ try {
   })()`);
   assert.ok(distance >= 2.8 && distance < 4, `street start: ${distance} from the doorway`);
 
+  await waitFor(`!${world}.rig.lockingPointer`);
+  if (!await page.evaluate(`${world}.rig.locked`)) await press('l');
+  await waitFor(`${world}.rig.locked`);
+  await press('l');
+  await waitFor('!document.pointerLockElement');
+  const heading = await page.evaluate<number>(`${world}.engine.camera.rotation.y`);
+  await page.mouse.move(640, 360);
+  await page.mouse.click(650, 360);
+  await press('d');
+  assert.equal(await page.evaluate(`${world}.rig.locked`), false);
+  assert.equal(await page.evaluate(`${world}.engine.camera.rotation.y`), heading);
+  await press('Shift+l');
+  await waitFor(`${world}.rig.locked`);
+
   await page.evaluate(`(async () => {
     const { audio } = await import('/src/audio/audio.ts');
     window.__steps = 0;

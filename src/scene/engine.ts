@@ -9,6 +9,7 @@ import {
   EffectAttribute,
   EffectComposer,
   EffectPass,
+  FXAAEffect,
   RenderPass,
   ToneMappingEffect,
   ToneMappingMode,
@@ -53,7 +54,7 @@ class CyberEffect extends Effect {
         float s = 0.5 + 0.5 * sin(st.y * resolution.y * 1.5707);
         c *= 1.0 - uScan * (1.0 - s);
         float roll = smoothstep(0.0, 0.08, fract(st.y * 0.35 - uTime * 0.07)) * smoothstep(0.16, 0.08, fract(st.y * 0.35 - uTime * 0.07));
-        c *= 1.0 + 0.05 * roll;
+        c *= 1.0 + uScan * 0.42 * roll;
         // grain
         c += (h21(st * resolution + fract(uTime) * 100.0) - 0.5) * uGrain;
         // vignette
@@ -106,6 +107,7 @@ export class Engine {
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
   composer: EffectComposer;
+  private fxaa: EffectPass;
   bloom: BloomEffect;
   cyber: CyberEffect;
   private updaters = new Set<Updater>();
@@ -152,6 +154,9 @@ export class Engine {
     this.bloom = new BloomEffect({ mipmapBlur: true, intensity: 1.35, luminanceThreshold: 0.4, luminanceSmoothing: 0.3, radius: 0.78 });
     const tone = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
     this.composer.addPass(new EffectPass(this.camera, this.bloom, tone));
+    this.fxaa = new EffectPass(this.camera, new FXAAEffect());
+    this.fxaa.enabled = false;
+    this.composer.addPass(this.fxaa);
     this.cyber = new CyberEffect();
     this.composer.addPass(new EffectPass(this.camera, this.cyber));
 
@@ -171,8 +176,8 @@ export class Engine {
       this.cyber.u('uFlash').value = 0;
     }
     this.cyber.u('uAberration').value = reading ? 0 : 0.006;
-    this.cyber.u('uGrain').value = reading ? 0.008 : 0.045;
-    this.cyber.u('uScan').value = reading ? 0.055 : 0.12;
+    this.cyber.u('uGrain').value = reading ? 0 : 0.045;
+    this.cyber.u('uScan').value = reading ? 0 : 0.12;
     this.cyber.u('uVignette').value = reading ? 0.50 : 0.85;
   }
 
@@ -233,6 +238,7 @@ export class Engine {
     const dpr = [0.65, 1, Math.min(window.devicePixelRatio, 2)][this.quality];
     this.renderer.setPixelRatio(dpr);
     this.composer.multisampling = this.quality === 2 ? 4 : 0;
+    this.fxaa.enabled = this.quality < 2;
     this.resize();
   }
 

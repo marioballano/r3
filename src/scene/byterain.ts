@@ -25,7 +25,7 @@ function byteGlyphs() {
 }
 
 /** Project falling runs of block bytes onto the existing wall surfaces and cutouts. */
-export function addByteRain(wall: THREE.MeshBasicMaterial, dump: string, origin: THREE.Vector3, radius: number) {
+export function addByteRain(wall: THREE.MeshBasicMaterial, dump: string, origin: THREE.Vector3, halfSize: THREE.Vector2, radius: number) {
   const hex = dump.trim().split('\n', 1)[0].trim();
   if (hex.length % 2 !== 0 || !/^[\da-f]+$/i.test(hex)) return null;
   const count = hex.length / 2;
@@ -41,6 +41,7 @@ export function addByteRain(wall: THREE.MeshBasicMaterial, dump: string, origin:
     Object.assign(shader.uniforms, {
       uRainTime: globals.uTime,
       uRainOrigin: { value: origin },
+      uRainHalfSize: { value: halfSize },
       uRainRadius: { value: radius },
       uByteCount: { value: count },
       uByteMapSize: { value: new THREE.Vector2(width, height) },
@@ -58,6 +59,7 @@ export function addByteRain(wall: THREE.MeshBasicMaterial, dump: string, origin:
       .replace('#include <common>', /* glsl */ `#include <common>
         ${varyings}
         uniform float uRainTime;
+        uniform vec2 uRainHalfSize;
         uniform float uRainRadius;
         uniform float uByteCount;
         uniform vec2 uByteMapSize;
@@ -76,6 +78,9 @@ export function addByteRain(wall: THREE.MeshBasicMaterial, dump: string, origin:
             vec3 normal = abs(vRainNormal);
             if (normal.y > 0.5) return vec3(0.0);
             bool side = normal.x > 0.5;
+            // Jambs and the underside of an arch use the plain wall color.
+            float depth = side ? abs(p.x) - uRainHalfSize.x : abs(p.z) - uRainHalfSize.y;
+            if (abs(depth) > 0.1) return vec3(0.0);
             across = side ? sign(p.x) * p.z : -sign(p.z) * p.x;
             wall = side ? sign(p.x) : 2.0 * sign(p.z);
           }
