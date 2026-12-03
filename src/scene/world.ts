@@ -146,6 +146,8 @@ export class World {
   } | null = null;
   /** WebXR: pick along this ray instead of the mouse pointer */
   xrRay: THREE.Ray | null = null;
+  /** the headset ray is on a UI surface (the wrist screen): pick nothing in the world */
+  xrPickOff = false;
   /** world point of the last successful pick (WebXR laser length, tooltip anchor) */
   hitPoint: THREE.Vector3 | null = null;
   /** WebXR: the camera and eye-buffer height that the CFG text LOD is judged from */
@@ -995,6 +997,7 @@ export class World {
   private pickNow(): Pick | null {
     this.hitPoint = null;
     if (this.view === 'interior' || this.rig.mode === 'walk') return null;
+    if (this.xrRay && this.xrPickOff) return null;
     if (this.xrRay) this.raycaster.ray.copy(this.xrRay);
     else if (this.pointer.x > 2) return null;
     else this.raycaster.setFromCamera(this.pointer, this.engine.camera);

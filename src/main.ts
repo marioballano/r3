@@ -29,6 +29,7 @@ import { audio } from './audio/audio';
 import { Model } from './model';
 import { NavHistory, type NavEntry } from './nav';
 import { XRMode } from './xr/xr';
+import { historyLabel } from './xr/wrist/tabs';
 import { hex, type FunctionsMsg, type InfoMsg } from './types';
 
 const R2_COMMANDS = ['afl', 'aflj', 'afi', 'pdf', 'pd', 'px', 'pxw', 'pxq', 's', 'iz', 'izz', 'ii', 'iS', 'is', 'ie', 'iI', 'i', 'p=e', 'axt', 'axf', 'agf', 'agc', 'VV', 'iE', 'il', 'ir', '?v', 'f', 'fs', 'afn', 'afv', 'pds', 'pdc', 'ps', 'iZ'];
@@ -78,6 +79,8 @@ const KEYS_HELP: [string, string][] = [
 class App {
   ui = document.getElementById('ui')!;
   world: World;
+  /** the headset mode (WebXR) */
+  xr: XRMode;
   hud!: Hud;
   clippy!: Clippy;
   shell!: Shell;
@@ -112,9 +115,23 @@ class App {
     this.world.engine.controls.autoRotate = true;
     this.world.engine.controls.autoRotateSpeed = 0.35;
     // headset controllers reuse the desktop shortcuts, so XR goes through the same navigation lane
-    new XRMode(this.world, {
+    this.xr = new XRMode(this.world, {
       key: (key) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
       status: () => ({ sel: this.sel, seek: this.seek, depth: this.depth, ready: this.ready }),
+      // WristOS
+      openFn: (fi, site) => this.openFn(fi, site),
+      goto: (addr) => this.goto(addr),
+      history: (n) =>
+        this.nav.trail(n).map(({ e, current }) => ({
+          label: historyLabel(e.view, e.fi !== null && this.model ? this.model.fns[e.fi].name : null),
+          current,
+          go: () => {
+            if (this.busy || current) return;
+            if (this.nav.jump(e)) void this.exclusive(() => this.apply(e));
+          },
+        })),
+      back: () => this.back(),
+      forward: () => this.forward(),
     });
   }
 

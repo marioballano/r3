@@ -11,7 +11,8 @@
     "build": "tsc -b && vite build",
     "start": "NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc -b",
-    "snap": "tsx scripts/snap.ts"
+    "snap": "tsx scripts/snap.ts",
+    "hands": "node scripts/hands.mjs"
   },
   "dependencies": {
     "@bjorn3/browser_wasi_shim": "^0.4.2",

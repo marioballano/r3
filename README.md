@@ -218,8 +218,36 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | on foot: A · B | enter the door in front, or take the room exit you face · back to the street, then back to orbit |
 | left stick click · right stick click | focus depth 1/2/3 · overview |
 
-A card follows the ray with what it points at. A display above the left controller shows the view, the selection
-and these controls. Camera flights move you with them: a short blink re-aims you towards the subject, and a
+Your hands are late-80s data gloves: a VPL-style perforated black glove with neon fibre-optic strips, and a
+Power Glove keypad on the left forearm. The index finger follows the trigger and points when you lift it off. The
+other fingers close with the grip, and the thumb lifts off the face buttons. The ray leaves a lens on the index
+knuckle, and the fibres glow brighter as fingers curl, turn magenta while the ray is on something and pulse on
+select.
+
+A card follows the ray with what it points at.
+
+### WristOS
+
+The left glove's keypad runs **WristOS**, a little wrist computer. Glance at your left wrist like a watch
+(forearm rolled palm-down across the body) and its screen lights up beside the forearm. Otherwise it dims
+to a one-line status. It has four tabs:
+
+- **STATUS**: view, file, selection, seek, scale.
+- **SELECT**: the selection's callers, callees and strings. Open one to go there.
+- **NAV**: your navigation history, newest first.
+- **HELP**: these controls and the keypad's.
+
+Poke the keypad with your right index finger (lift it off the trigger to point), or aim the right-hand ray at
+the screen and pull the trigger:
+
+| Keypad | Action |
+|---|---|
+| ◀ ▶ | previous / next tab (the LEDs under the number pad show which) |
+| ▲ ▼ · A / ENTER | move through a list · open the highlighted item |
+| 1–9 · 0 | open item n on the page · next page |
+| B | back to STATUS |
+| « » | back / forward through your navigation history |
+| PROG | keep the screen on even when you're not looking at it | Camera flights move you with them: a short blink re-aims you towards the subject, and a
 vignette narrows your peripheral view while you move. In tabletop mode, flights don't move you; the miniature
 re-centres when the view changes.
 
@@ -246,6 +274,9 @@ src/scene/    engine, camera rig (orbit/drone), city, call web, focus layer, con
 src/audio/    procedural score + sfx
 src/ui/       boot, picker, HUD, Inspector, palette, minimap, xterm shell
 src/xr/       WebXR: headset rig, controllers, comfort, in-headset text cards
+src/xr/hands/ the data gloves: GLBs built by scripts/blender/hands (npm run hands), rigid skinning,
+              button-driven poses (IWER hand poses, MIT), per-joint glow
+src/xr/wrist/  WristOS: tabs, screen, keypad labels and fingertip pokes
 scripts/      snap.ts (headless screenshots), wstest.ts (protocol smoke test),
               graphcheck.ts (call graph vs r2 axtj/afxj), navtest.ts (navigation e2e),
               xrtest.ts + xrmock.js (WebXR e2e against a mocked headset)
@@ -260,5 +291,6 @@ npx tsx scripts/graphcheck.ts /usr/bin/ssh fcn.00062ee0   # call graph == r2's a
 npx tsx scripts/navtest.ts /usr/bin/ssh              # end-to-end navigation test (needs `npm run dev`)
 npx tsx scripts/xrtest.ts /usr/bin/ssh shots/xr     # WebXR e2e with a mocked headset; saves stereo frames
 npx playwright install chromium                      # once
+npm run hands                                        # rebuild the glove GLBs (needs Blender 4.2+)
 FN=fcn.00062ee0 npm run snap -- /usr/bin/ssh shots  # needs `npm run dev`; writes shots/*.png
 ```

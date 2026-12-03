@@ -1,0 +1,168 @@
+import type { Model } from '../../model';
+import { hex } from '../../types';
+import type { Row } from './screen';
+
+/** What WristOS can ask the app to do. */
+export interface WristApp {
+  /** open a function in the current view (city: select + fly; core: open its core; …), optionally at a call site */
+  openFn(fi: number, site?: number): void;
+  /** go to an address, wherever we are */
+  goto(addr: number): void;
+  /** the navigation history around the current entry (oldest first), up to n entries */
+  history(n: number): { label: string; current: boolean; go(): void }[];
+  back(): void;
+  forward(): void;
+}
+
+/** The app's state as WristOS sees it, refreshed a few times a second. */
+export interface WristCtx {
+  view: 'city' | 'constellation' | 'function' | 'interior';
+  /** world scale label (LIFE SIZE, GIANT ×12, TABLETOP) */
+  scale: string;
+  walking: boolean;
+  inside: boolean;
+  room: { fi: number; floor: number; entry: boolean; addr: number; zeroGravity: boolean } | null;
+  model: Model | null;
+  file: string;
+  sel: number | null;
+  seek: number | null;
+  app: WristApp;
+}
+
+export interface Item {
+  text: string;
+  note?: string;
+  act(): void;
+}
+export type Entry = Item | { group: string };
+export const isItem = (e: Entry): e is Item => 'act' in e;
+
+export interface TabView {
+  head: Row[];
+  items: Entry[];
+}
+
+export interface Tab {
+  name: string;
+  view(c: WristCtx): TabView;
+}
+
+const VIEW = { city: 'CITY', constellation: 'CONSTELLATION', function: 'CORE', interior: 'BUILDING' } as const;
+const short = (s: string) => s.replace(/^sym\.(imp\.)?/, '');
+
+/** the function the wrist talks about: the room's in a building, else the selection */
+const focusFn = (c: WristCtx) => (c.room ? c.room.fi : c.sel);
+
+function fnLine(m: Model, fi: number) {
+  const f = m.fns[fi];
+  return `size ${f.size} · ${f.nbbs} blocks · ▲${m.callers(fi).length} ▼${m.callees(fi).length}`;
+}
+
+const status: Tab = {
+  name: 'STATUS',
+  view(c) {
+    const m = c.model;
+    const fi = focusFn(c);
+    const head: Row[] = [
+      { text: `r3 // ${VIEW[c.view]}`, style: 'group' },
+      { text: c.file, style: 'body' },
+      { text: m && fi !== null ? m.fns[fi].name : 'no selection', style: 'title' },
+    ];
+    if (c.room) head.push({ text: `floor ${c.room.floor} · ${c.room.entry ? 'entry block' : 'basic block'}`, style: 'body' });
+    else if (m && fi !== null) head.push({ text: fnLine(m, fi), style: 'body' });
+    const at = c.room ? c.room.addr : c.seek;
+    if (at !== null) head.push({ text: `@${hex(at)}`, style: 'addr' });
+    head.push({ text: c.walking ? 'ON FOOT' : c.scale, style: 'group' });
+    if (fi === null && !c.walking) head.push({ text: 'point at something and pull the trigger', style: 'dim' });
+    return { head, items: [] };
+  },
+};
+
+const selection: Tab = {
+  name: 'SELECT',
+  view(c) {
+    const m = c.model;
+    const fi = focusFn(c);
+    if (!m || fi === null) return { head: [{ text: 'no selection', style: 'title' }, { text: 'point at a tower and pull the trigger', style: 'dim' }], items: [] };
+    const head: Row[] = [
+      { text: m.fns[fi].name, style: 'title' },
+      { text: fnLine(m, fi), style: 'body' },
+    ];
+    const items: Entry[] = [];
+    const callers = new Map<number, number>();
+    for (const s of m.in[fi]) if (!callers.has(s.caller)) callers.set(s.caller, s.site);
+    if (callers.size) {
+      items.push({ group: `▲ CALLERS (${callers.size})` });
+      for (const [caller, site] of [...callers].slice(0, 60)) items.push({ text: short(m.fns[caller].name), note: hex(site), act: () => c.app.openFn(caller, site) });
+    }
+    const callees = m.callees(fi);
+    if (callees.length) {
+      items.push({ group: `▼ CALLEES (${callees.length})` });
+      for (const callee of callees.slice(0, 60)) items.push({ text: short(m.fns[callee].name), note: hex(m.fns[callee].addr), act: () => c.app.openFn(callee) });
+    }
+    const strs = m.strOut[fi];
+    if (strs.length) {
+      items.push({ group: `" STRINGS (${strs.length})` });
+      for (const r of strs.slice(0, 60)) {
+        const s = m.strings.get(r.vaddr)?.string ?? hex(r.vaddr);
+        items.push({ text: `"${s}"`, note: hex(r.site), act: () => c.app.goto(r.site) });
+      }
+    }
+    if (!items.length) head.push({ text: 'no calls or strings', style: 'dim' });
+    return { head, items };
+  },
+};
+
+const ICON = { city: '◌', constellation: '✶', function: '◈', interior: '▥' } as const;
+
+const nav: Tab = {
+  name: 'NAV',
+  view(c) {
+    const h = c.app.history(9).reverse();
+    const items: Entry[] = h.map((e) => ({ text: e.label, note: e.current ? 'HERE' : undefined, act: () => (e.current ? undefined : e.go()) }));
+    return {
+      head: [{ text: 'HISTORY · newest first   « back  » forward', style: 'group' }],
+      items: items.length ? items : [{ group: 'nothing visited yet' }],
+    };
+  },
+};
+
+/** label for a history entry (the same icons as the desktop breadcrumbs) */
+export function historyLabel(view: keyof typeof ICON, name: string | null) {
+  return `${ICON[view]} ${name ? short(name) : 'city'}`;
+}
+
+const help: Tab = {
+  name: 'HELP',
+  view(c) {
+    const lines = !c.walking
+      ? [
+          'trigger  select · 2× dive in',
+          'A core  B back  X graph  Y scale',
+          'L stick fly · grip boost',
+          'R stick turn · rise / sink',
+          c.view === 'function' ? 'R grip + flick  walk the flow' : 'L click depth  R click overview',
+          c.view === 'city' ? 'R grip + A  walk the streets' : '',
+        ]
+      : [
+          'L stick walk · grip run',
+          c.room?.zeroGravity ? 'R stick turn · rise / sink' : 'R stick turn',
+          c.inside ? 'A take the exit you face' : 'walk through a lit arch to enter',
+          c.inside ? 'B back to the street' : 'A enter the door in front',
+          c.inside ? '' : 'B or R grip + A  back to orbit',
+        ];
+    return {
+      head: [
+        { text: 'CONTROLLERS', style: 'group' },
+        ...lines.filter(Boolean).map((text): Row => ({ text, style: 'dim' })),
+        { text: 'KEYPAD (poke it, or point + trigger)', style: 'group' },
+        { text: '◀ ▶ tabs   ▲ ▼ move   A / ENTER open', style: 'dim' },
+        { text: '1-9 open item   0 next page   B status', style: 'dim' },
+        { text: '« » history   PROG keep the screen on', style: 'dim' },
+      ],
+      items: [],
+    };
+  },
+};
+
+export const TABS: Tab[] = [status, selection, nav, help];
