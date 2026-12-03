@@ -53,6 +53,20 @@ try {
   await view('city');
   assert.ok(await page.locator('.binary-keys').isVisible());
 
+  // orbit: W glides the camera and the orbit target together, so the orbit itself is unchanged
+  const frame = `(() => { const { camera, controls } = ${world}.engine; return { cam: camera.position.toArray(), target: controls.target.toArray() }; })()`;
+  const before = await page.evaluate<{ cam: number[]; target: number[] }>(frame);
+  await page.mouse.move(640, 360);
+  await page.keyboard.down('w');
+  await page.waitForTimeout(400);
+  await page.keyboard.up('w');
+  await page.waitForTimeout(600);
+  const after = await page.evaluate<{ cam: number[]; target: number[] }>(frame);
+  const moved = after.cam.map((v, i) => v - before.cam[i]);
+  const shifted = after.target.map((v, i) => v - before.target[i]);
+  assert.ok(Math.hypot(moved[0], moved[2]) > 5, `W glides the city view: ${moved}`);
+  assert.ok(moved.every((v, i) => Math.abs(v - shifted[i]) < 0.5), `camera and orbit target move together: ${moved} vs ${shifted}`);
+
   await press('Control+k');
   await page.locator('.pal-in').fill('f: decode');
   await press('Enter');

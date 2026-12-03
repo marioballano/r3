@@ -133,6 +133,7 @@ The switcher at the bottom shows the current view and lets you jump directly to 
 | Input | Action |
 |---|---|
 | drag / wheel / right-drag | orbit / zoom to cursor / pan |
+| `WASD` `Q` `E`, `Shift` | City and graphs: glide the view, down / up, faster. Speed follows your distance to what you orbit |
 | click tower · relay | select → focus call graph + Inspector |
 | `O` | return to City orbit |
 | `G` | walk the city near the current function or leave a building for the street |

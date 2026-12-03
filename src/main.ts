@@ -65,6 +65,7 @@ const KEYS_HELP: [string, string][] = [
   ['F', 'toggle Drone in City or either graph · from a building, fly out to City'],
   ['click / Esc', 'Walk: capture the cursor to look around / free it again'],
   ['WASD / Space', 'Walk: move, Shift to sprint, Space to jump · Drone: Q/E down/up, hold right mouse to look'],
+  ['WASD QE', 'City and graphs: glide the view, Q/E down/up, Shift faster'],
   ['E / Enter / ← →', 'Walk: use a nearby door or choose a room exit and travel'],
   ['Tab / ⇧ Tab', 'City or street: switch to the next / previous open binary'],
   ['Tab / Space', 'room: cycle glowing calls / teleport to the selected or aimed call, or jump'],
