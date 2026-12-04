@@ -201,24 +201,22 @@ try {
   await view('city', 'walk');
   await press('f');
   await view('city', 'drone');
-  // drone keeps a free cursor and looks around only while the right button is held
-  assert.equal(await page.evaluate('!!document.pointerLockElement'), false);
+  // drone captures the cursor like walk, and the mouse looks around without a button held
+  await waitFor(`${world}.rig.locked`);
   const droneHeading = await page.evaluate<number>(`${world}.engine.camera.rotation.y`);
-  await page.mouse.move(640, 360);
-  await page.mouse.down({ button: 'right' });
-  await page.mouse.move(760, 360, { steps: 6 });
-  await page.mouse.up({ button: 'right' });
-  await waitFor('!document.pointerLockElement');
-  assert.notEqual(await page.evaluate<number>(`${world}.engine.camera.rotation.y`), droneHeading, 'right-drag turns the drone');
-  const leftHeading = await page.evaluate<number>(`${world}.engine.camera.rotation.y`);
-  await page.mouse.move(640, 360);
-  await page.mouse.down();
+  // headless Chromium reports no movement while the cursor is captured, so send the relative motion directly
+  await page.evaluate(`window.dispatchEvent(new MouseEvent('mousemove', { movementX: 120 }))`);
+  await waitFor(`${world}.engine.camera.rotation.y !== ${droneHeading}`);
+  // the first Esc only frees the cursor, and a free cursor doesn't turn the camera
+  await freeCursor();
+  assert.equal(await page.evaluate(`${world}.rig.mode`), 'drone');
+  const freeHeading = await page.evaluate<number>(`${world}.engine.camera.rotation.y`);
   await page.mouse.move(520, 360, { steps: 6 });
-  await page.mouse.up();
-  assert.notEqual(await page.evaluate<number>(`${world}.engine.camera.rotation.y`), leftHeading, 'a left drag turns the drone');
-  assert.equal(await page.evaluate('!!document.pointerLockElement'), false);
-  await page.evaluate('if (document.pointerLockElement) document.exitPointerLock()');
-  await waitFor('!document.pointerLockElement');
+  assert.equal(await page.evaluate<number>(`${world}.engine.camera.rotation.y`), freeHeading, 'a free cursor does not turn the drone');
+  // a click captures it again without picking
+  await page.mouse.click(640, 360);
+  await waitFor(`${world}.rig.locked`);
+  await freeCursor();
   await press('Escape');
   await view('city', 'walk');
   await press('o');

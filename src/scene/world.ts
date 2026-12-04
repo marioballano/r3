@@ -239,12 +239,12 @@ export class World {
         this.ev.walkHint?.(this.view === 'city' ? this.nearEntrance() : null, aimed);
       }
       if (this.xrRay) this.pointerDirty = true; // the controller moves every frame
-      const look: LookState = this.rig.mode === 'walk' && this.rig.locked ? 'captured' : this.rig.needsClick ? 'click' : 'none';
+      const look: LookState = this.rig.mode !== 'orbit' && this.rig.locked ? 'captured' : this.rig.needsClick ? 'click' : 'none';
       if (look !== this.lookState) {
         this.lookState = look;
         this.ev.look?.(look);
       }
-      // on foot the crosshair picks; drone's right-drag capture keeps picking under the cursor
+      // with a captured cursor (on foot or in drone) the crosshair picks
       if (look === 'captured') {
         this.pointer.set(0, 0);
         this.pointerPx = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
@@ -258,6 +258,7 @@ export class World {
     });
 
     canvas.addEventListener('pointermove', (e) => {
+      if (this.lookState === 'captured') return; // the crosshair stays the pointer
       this.pointer.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
       this.pointerPx = { x: e.clientX, y: e.clientY };
       this.pointerDirty = true;
@@ -266,9 +267,9 @@ export class World {
       this.pointer.set(9, 9);
       this.pointerDirty = true;
     });
-    let downAt = { x: 0, y: 0, b: 0 };
+    let downAt = { x: 0, y: 0, b: 0, locked: false };
     canvas.addEventListener('pointerdown', (e) => {
-      downAt = { x: e.clientX, y: e.clientY, b: e.button };
+      downAt = { x: e.clientX, y: e.clientY, b: e.button, locked: this.rig.locked };
       if (this.touring) this.stopTour();
     });
     // the first click of a double-click starts a camera flight, so the second click may
@@ -278,6 +279,11 @@ export class World {
       if (downAt.b !== 0 || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) return;
       if (this.transitioning || this.placeholder) return;
       if (this.rig.mode === 'walk') {
+        if (!this.rig.locked) this.rig.lock();
+        return;
+      }
+      // drone: a click with a free cursor only captures it; once captured, it picks at the crosshair
+      if (this.rig.mode === 'drone' && !downAt.locked) {
         if (!this.rig.locked) this.rig.lock();
         return;
       }

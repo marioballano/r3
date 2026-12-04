@@ -9,8 +9,6 @@ const WALK_LOOK_SPEED = 0.0028;
 const DRONE_LOOK_SPEED = 0.0022;
 /** some Chrome/Windows setups report one huge movement right after the pointer is captured */
 const MAX_LOOK_DELTA = 500;
-/** a left-button press in drone turns into a look-around drag once it moves this far (a click still picks) */
-const DRAG_LOOK_THRESHOLD = 5;
 /** how long after the browser frees the cursor an Esc still counts as the one that freed it */
 const ESC_RELEASE_MS = 300;
 const WALK_SPEED = 6;
@@ -25,7 +23,7 @@ const ORBIT_MOVE_MAX = 900;
 /**
  * Camera rig:
  *  - orbit: OrbitControls + authored flights that arc over the skyline; WASD / QE glide the view
- *  - drone: free flight (WASD / QE / Shift, mouse-look via pointer lock or drag)
+ *  - drone: free flight like a spectator (WASD / QE / Shift, mouse-look with a captured cursor)
  *  - walk: first-person ground movement and wall collisions
  */
 export class CameraRig {
@@ -69,14 +67,11 @@ export class CameraRig {
   private tween: gsap.core.Tween | null = null;
   private inFlight = false;
   private flight: object | null = null;
+  /** a right-button drag turns the camera while the cursor is free (where capture is refused) */
   private dragging = false;
-  /** where a left-button press in drone started, until it moves far enough to be a drag */
-  private dragStart: { x: number; y: number } | null = null;
   private lastMouse: { x: number; y: number } | null = null;
   private lastMouseLook = -Infinity;
   private lockingPointer = false;
-  /** the pointer was captured only for a right-button drag in drone, and is freed when it ends */
-  private dragLock = false;
   private hadLock = false;
   private selfRelease = false;
   private releasedAt = -Infinity;
@@ -110,7 +105,7 @@ export class CameraRig {
         e.preventDefault();
         return;
       }
-      if (this.mode === 'walk' && !this.walkBlocked && !e.repeat && ['w', 'a', 's', 'd', 'arrowup', 'arrowdown'].includes(k)) this.lock();
+      if (this.capturing && !e.repeat && ['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown'].includes(k)) this.lock();
       if (this.mode === 'walk' && (k === 'arrowup' || k === 'arrowdown' || (e.shiftKey && (k === 'arrowleft' || k === 'arrowright')))) {
         this.keys.add(k);
         e.preventDefault();
@@ -127,7 +122,6 @@ export class CameraRig {
       this.keys.clear();
       this.lastMouse = null;
       this.dragging = false;
-      this.dragStart = null;
     });
     window.addEventListener('mouseout', (e) => {
       if (!e.relatedTarget) this.lastMouse = null;
@@ -142,12 +136,6 @@ export class CameraRig {
         // a free cursor only turns the camera while dragging
         if (!this.dragging) {
           this.lastMouse = null;
-          return;
-        }
-        if (this.dragStart) {
-          if (Math.hypot(e.clientX - this.dragStart.x, e.clientY - this.dragStart.y) < DRAG_LOOK_THRESHOLD) return;
-          this.dragStart = null;
-          this.lastMouse = { x: e.clientX, y: e.clientY };
           return;
         }
         dx = this.lastMouse ? e.clientX - this.lastMouse.x : e.movementX;
@@ -173,45 +161,29 @@ export class CameraRig {
       this.lastMouse = null;
       if (this.locked) {
         this.hadLock = true;
-        // a drag capture that arrives after the button was released, or a capture where none belongs
-        const stray = this.dragLock ? !this.dragging : this.mode !== 'walk';
-        if (stray || this.inputPaused) this.unlock();
+        // a capture that arrives where none belongs (orbit, or after input was paused)
+        if (this.mode === 'orbit' || this.inputPaused) this.unlock();
       } else {
         // freed by the browser (Esc, focus loss) rather than by us
         if (this.hadLock && !this.selfRelease) this.releasedAt = performance.now();
-        this.hadLock = this.selfRelease = this.dragLock = false;
+        this.hadLock = this.selfRelease = false;
       }
-      this.canvas.classList.toggle('walk-pointer', this.mode === 'walk' && this.locked);
+      this.canvas.classList.toggle('walk-pointer', this.mode !== 'orbit' && this.locked);
     });
     document.addEventListener('pointerlockerror', () => {
       this.lockingPointer = false;
-      this.dragLock = false;
     });
     canvas.addEventListener('pointerdown', (e) => {
       if (this.inputPaused) return;
-      if (this.mode === 'walk' && !this.walkBlocked && e.button === 0) this.lock();
-      // drone: a left drag looks around (a click without moving still picks)
-      if (this.mode === 'drone' && e.button === 0) {
+      if (this.capturing && e.button === 0) this.lock();
+      // where the browser refuses to capture the cursor, a right-button drag still turns
+      if (e.button === 2 && this.mode !== 'orbit' && !this.locked) {
         this.dragging = true;
-        this.dragStart = { x: e.clientX, y: e.clientY };
-        this.lastMouse = null;
-      }
-      if (e.button === 2 && (this.mode === 'drone' || (this.mode === 'walk' && !this.locked))) {
-        this.dragging = true;
-        this.dragStart = null;
         this.lastMouse = { x: e.clientX, y: e.clientY };
-        // drone keeps a free cursor: capture it only while the right button is held, so turning
-        // never stops at the screen edge. If the capture is refused, the drag above still turns.
-        if (this.mode === 'drone') {
-          this.dragLock = true;
-          this.lock();
-        }
       }
     });
     window.addEventListener('pointerup', () => {
       this.dragging = false;
-      this.dragStart = null;
-      if (this.dragLock && this.locked) this.unlock();
     });
     canvas.addEventListener('contextmenu', (e) => this.mode !== 'orbit' && e.preventDefault());
     canvas.addEventListener(
@@ -257,9 +229,14 @@ export class CameraRig {
     return performance.now() - this.releasedAt < ESC_RELEASE_MS;
   }
 
-  /** on foot with a free cursor: a click captures it to look around */
+  /** on foot or in drone, where the cursor belongs captured */
+  private get capturing() {
+    return this.mode === 'drone' || (this.mode === 'walk' && !this.walkBlocked);
+  }
+
+  /** on foot or in drone with a free cursor: a click captures it to look around */
   get needsClick() {
-    return this.mode === 'walk' && !this.locked && !this.lockingPointer && !this.walkBlocked
+    return this.capturing && !this.locked && !this.lockingPointer
       && !this.flying && !this.inputPaused && !this.engine.presenting;
   }
 
@@ -293,9 +270,8 @@ export class CameraRig {
       this.engine.idleOrbit = false;
       ctl.autoRotate = false;
       this.resetMotion();
-      // only walk keeps the cursor captured; drone captures it during a right-button drag
-      if (m === 'walk') this.lock();
-      else this.unlock();
+      // walk and drone both look around with a captured cursor
+      this.lock();
     } else {
       this.unlock();
       this.vel.set(0, 0, 0);
@@ -306,7 +282,7 @@ export class CameraRig {
       this.engine.idleOrbit = true;
     }
     this.mode = m;
-    this.canvas.classList.toggle('walk-pointer', m === 'walk' && this.locked);
+    this.canvas.classList.toggle('walk-pointer', m !== 'orbit' && this.locked);
     cam.near = m === 'walk' ? 0.08 : 0.5;
     cam.updateProjectionMatrix();
     this.keys.clear();
@@ -350,10 +326,7 @@ export class CameraRig {
       this.lockingPointer = true;
       const retry = (err: unknown) => {
         if (raw && err instanceof DOMException && err.name === 'NotSupportedError') request(false);
-        else {
-          this.lockingPointer = false;
-          this.dragLock = false;
-        }
+        else this.lockingPointer = false;
       };
       try {
         const r = (raw ? this.canvas.requestPointerLock({ unadjustedMovement: true }) : this.canvas.requestPointerLock()) as unknown as Promise<void> | undefined;
