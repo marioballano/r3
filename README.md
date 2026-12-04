@@ -122,7 +122,7 @@ Hovering a line highlights the same instruction in the CFG, or its call arc in t
 **Getting around:**
 
 - **Palette (`Ctrl K` or `/`):** fuzzy search over functions, imports, strings ("used by N fns"), sections, symbols, `0xaddresses` and commands. Prefixes `f:` `s:` `i:` `>` narrow the search.
-- **Drone (`F`):** free flight with `WASD`, `Q`/`E`, `Shift` to boost and the wheel for speed. The cursor stays free for clicking: drag to look around. The right mouse button also captures the cursor while held, so you can keep turning past the screen edge. You collide with buildings and the ground.
+- **Drone (`F`):** free flight with `WASD`, `Q`/`E`, `Shift` to boost and the wheel for speed. Like a spectator in a shooter, the drone captures the cursor and the mouse looks around; a crosshair marks the centre and a click selects whatever it's on. `Esc` frees the cursor and a click captures it again. You collide with buildings and the ground.
 - **Radar:** the minimap shows the city footprint, the focus neighbourhood and your camera cone. Click it to travel.
 - **History:** `Alt ←` / `Alt →`, mouse back/forward or `Backspace`, plus a breadcrumb trail.
 
@@ -144,7 +144,7 @@ The switcher at the bottom shows the current view and lets you jump directly to 
 | `↓ → ↑ ←`, `J` `K` | core: walk the control flow / step instructions |
 | `Ctrl K`, `/` | search everything |
 | `F` | toggle drone flight in City or either graph. From a building or the room map, fly out to City |
-| click / `Esc` | Walk: capture the cursor to look around / free it again |
+| click / `Esc` | Walk and Drone: capture the cursor to look around / free it again |
 | `WASD` or `↑ ↓`, `Shift` + `WASD` or arrows, `Space` | walk, sprint, jump |
 | `E` or `Enter` on foot | enter a nearby building or take the room exit you face. `← →` selects a room exit |
 | `Tab` / `Shift Tab` | City or street: switch to the next or previous open binary |
@@ -157,7 +157,7 @@ The switcher at the bottom shows the current view and lets you jump directly to 
 | `T` · `H` | cinematic tour · overview |
 | `?` · `F1` | summon or dismiss r2clippy · show controls |
 | `!` | open or close the Ask Clippy prompt |
-| `Esc` | close a panel or return to the previous view mode. Function selections within a view are skipped. In Walk, the first press only frees the cursor |
+| `Esc` | close a panel or return to the previous view mode. Function selections within a view are skipped. In Walk and Drone, the first press only frees the cursor |
 
 ### The shell
 
