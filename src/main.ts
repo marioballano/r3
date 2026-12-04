@@ -218,16 +218,11 @@ class App {
     this.shell = new Shell(this.ui);
     this.clippy = new Clippy(this.ui, this.world.engine, this.hud.askClippy, this.hud.voiceControl, this.shell,
       () => this.world.transitioning || this.world.rig.flying,
-      () => {
-        const { view, roomMap } = this.world;
-        const room = view === 'interior' || roomMap ? this.world.room : null;
-        const fi = room?.plan.fi ?? this.sel;
-        return {
-          view: roomMap ? 'room map' : view,
-          functionName: this.model?.fns[fi ?? -1]?.name,
-          basicBlockAddress: room ? hex(room.block.addr) : undefined,
-        };
-      });
+      this.clippyHost(),
+      // the model moved r2's seek with r2cmd: follow it, as after a shell command
+      (client) => void client.cmd('s').then((r) => {
+        if (client === this.sock && r.seek !== null && r.seek !== this.seek) this.goto(r.seek, true);
+      }).catch(() => {}));
     this.shell.onSubmit = (c) => this.dispatch(c);
     this.shell.complete = (w) => this.complete(w);
     this.shell.onToggle = () => this.updateInputPause();
@@ -1349,6 +1344,7 @@ class App {
         seek: this.seek,
         depth: this.depth,
         inspector: this.inspector.isOpen,
+        room: (w.view === 'interior' || w.roomMap) && w.room ? { fi: w.room.plan.fi, block: w.room.block.addr } : null,
       }),
       search: (q, limit) => {
         const items = this.paletteItems('').filter((it) => it.kind !== 'cmd');

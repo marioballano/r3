@@ -16,6 +16,8 @@ export interface ClippyStatus {
   seek: number | null;
   depth: number;
   inspector: boolean;
+  /** inside a building: its function and the basic block of the room */
+  room: { fi: number; block: number } | null;
 }
 
 /** What the app lends the tools: its data and its navigation primitives. */
@@ -135,6 +137,7 @@ function describe(host: ClippyHost) {
     camera: s.camera,
     selected: sel ? { name: sel.name, address: hex(sel.addr) } : null,
     seek: s.seek === null ? null : hex(s.seek),
+    ...(s.room && m ? { room: { function: m.fnName(s.room.fi), basic_block: hex(s.room.block) } } : {}),
   };
 }
 
