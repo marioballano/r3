@@ -1407,6 +1407,7 @@ class App {
     cmd('Open r2 shell', ':', () => this.shell.toggle(true));
     cmd('Toggle r2clippy', '?', () => this.clippy.toggle());
     if (this.clippy.hasHistory) cmd('Clippy reply history', 'r2ai', () => this.clippy.openHistory());
+    if (this.clippy.inConversation) cmd('New Clippy conversation', 'r2ai', () => this.clippy.newConversation());
     cmd('Show controls', 'F1', () => this.toggleHelp());
     cmd('Open another binary', ':open', () => this.pick());
     cmd('Entropy halo', 'p=e', () => this.world.focusEntropy());

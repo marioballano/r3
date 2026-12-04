@@ -8,7 +8,7 @@ import type { Shell } from './terminal';
 const FORTUNE_INTERVAL = 24_000;
 const REPLY_INTERVAL = 1_000;
 const R2AI_PROMPT = /^r2ai\s+(?:-a\s+)?[^\s-]/;
-const QUEUED = /^\[async\]\s+task\s+\d+\s+queued\b/i;
+const QUEUED = /^\[async\]\s+task\s+(\d+)\s+queued\b/i;
 const TASK_LIST = 'r2ai -sj @e:r2ai.async.purge=false,r2ai.auto.yolo=false,scr.color=0';
 /** every Clippy question: async, r2cmd plus the r3 tools, each r2cmd waiting for r3's approval */
 const ASK_SETTINGS = 'r2ai.async=true,r2ai.async.purge=false,r2ai.async.r2cmd=true,r2ai.auto.yolo=false,r2ai.auto.query=false';
@@ -50,6 +50,8 @@ type Session = {
   answered: Set<string>;
   traces: Map<number, TaskTrace>;
   steps: string[];
+  /** the last task of the conversation: the next question continues it with -sc */
+  conversation: number | null;
 };
 type Reply = { text: string; scrollTop: number; shown: boolean };
 type Recognition = {
@@ -271,7 +273,7 @@ export class Clippy {
     this.closePrompt();
     const session: Session | null = this.session = client ? {
       client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), working: false, nextFortuneAt: 0,
-      tools: null, answered: new Set(), traces: new Map(), steps: [],
+      tools: null, answered: new Set(), traces: new Map(), steps: [], conversation: null,
     } : null;
     void session?.source.then((source) => {
       if (this.session === session) this.askButton.hidden = source === 'fortune';
@@ -299,6 +301,17 @@ export class Clippy {
   }
 
   get hasHistory() { return this.replies.length > 0; }
+
+  get inConversation() { return this.session?.conversation != null; }
+
+  /** forget the conversation: the next question starts from scratch */
+  newConversation() {
+    const session = this.session;
+    if (!session) return;
+    session.conversation = null;
+    if (!this.summoned) this.toggle();
+    this.fortune('New conversation. Ask me anything about this binary.');
+  }
 
   openHistory() {
     if (!this.hasHistory) return;
@@ -448,17 +461,25 @@ export class Clippy {
     this.updatePrompt();
     try {
       const source = await session.source;
-      let command: string;
+      let result;
       if (source === 'async') {
+        if (session.working) throw new Error('Clippy is still answering the previous question.');
         await this.registerTools(session);
-        command = `r2ai ${promptJSON({ instructions: PREFACE, question: prompt })} @e:${ASK_SETTINGS}`;
+        if (this.session !== session) return;
+        const fresh = () => session.client.cmd(`r2ai ${promptJSON({ instructions: PREFACE, question: prompt })} @e:${ASK_SETTINGS}`);
+        // follow-ups continue the conversation; if that task can't be continued, start over
+        const previous = session.conversation;
+        result = previous === null ? await fresh()
+          : await longCommand(session.client, `r2ai -sc ${previous} `, base64(prompt), ` @e:${ASK_SETTINGS}`);
+        if (previous !== null && !QUEUED.test(plain(result.text)) && this.session === session) result = await fresh();
+        const queued = plain(result.text).match(QUEUED);
+        if (queued) session.conversation = Number(queued[1]);
       } else {
         const { view, selected } = this.host.status();
         const functionName = selected === null ? undefined : this.host.model()?.fns[selected]?.name;
-        command = `r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON({ view, functionName, question: prompt })} @e:r2ai.auto.query=false`;
+        result = await session.client.cmd(`r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON({ view, functionName, question: prompt })} @e:r2ai.auto.query=false`);
       }
       if (this.session !== session) return;
-      const result = await session.client.cmd(command);
       if (this.session !== session) return;
       const reply = plain(result.text);
       if (result.err || !reply) throw new Error('r2ai returned no reply.');
