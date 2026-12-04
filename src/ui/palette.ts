@@ -41,6 +41,18 @@ export function fuzzy(q: string, s: string): number {
   return score - sl.length * 0.05;
 }
 
+/** Rank items for a query the way the palette does (best first, at most `limit`). */
+export function rankItems(items: PaletteItem[], q: string, only: PaletteItem['kind'][] | null = null, limit = 80): PaletteItem[] {
+  const scored: { it: PaletteItem; s: number }[] = [];
+  for (const it of items) {
+    if (only && !only.includes(it.kind)) continue;
+    const s = Math.max(fuzzy(q, it.label), it.keywords ? fuzzy(q, it.keywords) - 40 : -1);
+    if (s > 0) scored.push({ it, s: s + (KIND_BONUS[it.kind] ?? 0) + (it.kind === 'cmd' && !q ? 60 : 0) });
+  }
+  scored.sort((a, b) => b.s - a.s);
+  return scored.slice(0, limit).map((x) => x.it);
+}
+
 /** Ctrl+K command palette: search everything in the binary and jump there. */
 export class Palette {
   el: HTMLElement;
@@ -104,14 +116,7 @@ export class Palette {
       q = raw.slice(pre[0].length);
     }
     const dyn = this.source(q).filter((x) => x.kind === 'addr');
-    const scored: { it: PaletteItem; s: number }[] = [];
-    for (const it of this.items) {
-      if (only && !only.includes(it.kind)) continue;
-      const s = Math.max(fuzzy(q, it.label), it.keywords ? fuzzy(q, it.keywords) - 40 : -1);
-      if (s > 0) scored.push({ it, s: s + (KIND_BONUS[it.kind] ?? 0) + (it.kind === 'cmd' && !q ? 60 : 0) });
-    }
-    scored.sort((a, b) => b.s - a.s);
-    this.shown = [...dyn, ...scored.slice(0, 80).map((x) => x.it)];
+    this.shown = [...dyn, ...rankItems(this.items, q, only, 80)];
     this.sel = 0;
     this.list.innerHTML = this.shown
       .map(

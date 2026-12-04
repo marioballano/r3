@@ -15,10 +15,11 @@ import { BlockRoom, InteriorPlan, type RoomArrival, type RoomExit } from './scen
 import { functionStrings } from './scene/entryvista';
 import { Hud, VIEW_SHORTCUTS, type ViewShortcut } from './ui/hud';
 import { Clippy } from './ui/clippy';
+import type { ClippyHost } from './ui/clippy-tools';
 import { Shell } from './ui/terminal';
 import { showPicker } from './ui/picker';
 import { Inspector } from './ui/inspector';
-import { Palette, type PaletteItem } from './ui/palette';
+import { Palette, rankItems, type PaletteItem } from './ui/palette';
 import { Minimap } from './ui/minimap';
 import { RoomMapSidebar } from './ui/roommap';
 import { corners, esc, h } from './ui/dom';
@@ -217,16 +218,11 @@ class App {
     this.shell = new Shell(this.ui);
     this.clippy = new Clippy(this.ui, this.world.engine, this.hud.askClippy, this.hud.voiceControl, this.shell,
       () => this.world.transitioning || this.world.rig.flying,
-      () => {
-        const { view, roomMap } = this.world;
-        const room = view === 'interior' || roomMap ? this.world.room : null;
-        const fi = room?.plan.fi ?? this.sel;
-        return {
-          view: roomMap ? 'room map' : view,
-          functionName: this.model?.fns[fi ?? -1]?.name,
-          basicBlockAddress: room ? hex(room.block.addr) : undefined,
-        };
-      });
+      this.clippyHost(),
+      // the model moved r2's seek with r2cmd: follow it, as after a shell command
+      (client) => void client.cmd('s').then((r) => {
+        if (client === this.sock && r.seek !== null && r.seek !== this.seek) this.goto(r.seek, true);
+      }).catch(() => {}));
     this.shell.onSubmit = (c) => this.dispatch(c);
     this.shell.complete = (w) => this.complete(w);
     this.shell.onToggle = () => this.updateInputPause();
@@ -467,6 +463,8 @@ class App {
       this.activeCity = active;
       this.cityOrder = [active, ...result.neighbors.map(({ fd, path }) => ({ fd, path }))].sort((a, b) => a.fd - b.fd);
       this.resetCityNavigation();
+      // another binary: Clippy's conversation was about the previous one
+      if (result.fd !== result.previousFd) this.clippy.newConversation(false);
       this.hud.setWalkHint('');
       this.showCityInfo(result.info, false);
       this.showCity(result.functions, false, walking);
@@ -1321,6 +1319,75 @@ class App {
   }
 
   // ---------------------------------------------------------------- palette
+  /** wait for camera transitions and navigation to finish (bounded) */
+  private async settle(timeout = 12_000) {
+    const end = performance.now() + timeout;
+    const moving = () => this.busy || this.pendingView !== null || this.world.rig.flying;
+    while (moving() && performance.now() < end) await new Promise((r) => setTimeout(r, 100));
+  }
+
+  /** what r2clippy's tools may read and do (src/ui/clippy-tools.ts) */
+  clippyHost(): ClippyHost {
+    const w = this.world;
+    const settled = async (act: () => unknown) => {
+      await this.settle();
+      await act();
+      await this.settle();
+    };
+    return {
+      model: () => this.model,
+      info: () => this.info,
+      status: () => ({
+        ready: this.ready,
+        view: w.roomMap ? 'room_map' : w.view === 'interior' ? 'room' : w.view === 'function' ? 'core'
+          : w.view === 'constellation' ? 'callgraph' : w.rig.mode === 'walk' ? 'walk' : 'city',
+        camera: w.rig.mode,
+        selected: this.sel,
+        seek: this.seek,
+        depth: this.depth,
+        inspector: this.inspector.isOpen,
+        room: (w.view === 'interior' || w.roomMap) && w.room ? { fi: w.room.plan.fi, block: w.room.block.addr } : null,
+      }),
+      search: (q, limit) => {
+        const items = this.paletteItems('').filter((it) => it.kind !== 'cmd');
+        const addr = this.paletteItems(q).filter((it) => it.kind === 'addr');
+        return [...addr, ...rankItems(items, q, null, limit)].slice(0, limit);
+      },
+      resolve: (expr) => this.resolve(expr),
+      settle: () => this.settle(),
+      focus: (fi, view, addr) => settled(() => {
+        if (!view) return this.openFn(fi, addr);
+        if (view === 'core') return this.openCore(fi, addr);
+        if (view === 'callgraph') {
+          return this.exclusive(() => (w.view === 'constellation' ? this.recenterTo(fi, true, addr) : this.doOpenGraph(fi, true, addr)));
+        }
+        if (w.view === 'city') return this.select(fi, { addr });
+        return this.exclusive(async () => {
+          await this.doToCity(false);
+          this.select(fi, { addr });
+        });
+      }),
+      goto: (addr) => settled(() => this.goto(addr)),
+      view: (view) => settled(() => {
+        if (view === 'overview') return this.showOverview();
+        if (view === 'drone' && w.rig.mode === 'drone') return;
+        this.requestView(view === 'walk' ? 'street' : view === 'callgraph' ? 'constellation' : view === 'room_map' ? 'map' : view);
+      }),
+      highlight: (what) => settled(async () => {
+        if (w.view !== 'city' || w.rig.mode === 'walk') await this.toCity();
+        if (what === 'strings') w.pulseStrings();
+        else if (what === 'imports') w.pulseImports();
+        else w.focusEntropy();
+      }),
+      history: (direction) => settled(() => (direction === 'back' ? this.back() : this.forward())),
+      inspector: (open, tab) => {
+        if (tab) this.inspector.setTab(tab);
+        this.inspector.toggle(open);
+      },
+      tour: () => this.startTour(),
+    };
+  }
+
   private paletteItems(q: string): PaletteItem[] {
     const m = this.model;
     const items: PaletteItem[] = [];
@@ -1342,6 +1409,7 @@ class App {
     cmd('Open r2 shell', ':', () => this.shell.toggle(true));
     cmd('Toggle r2clippy', '?', () => this.clippy.toggle());
     if (this.clippy.hasHistory) cmd('Clippy reply history', 'r2ai', () => this.clippy.openHistory());
+    if (this.clippy.inConversation) cmd('New Clippy conversation', 'r2ai', () => this.clippy.newConversation());
     cmd('Show controls', 'F1', () => this.toggleHelp());
     cmd('Open another binary', ':open', () => this.pick());
     cmd('Entropy halo', 'p=e', () => this.world.focusEntropy());
