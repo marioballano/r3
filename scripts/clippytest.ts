@@ -88,12 +88,13 @@ try {
       }).observe(document.querySelector('.r2clippy'), { subtree: true, childList: true, characterData: true });
     })()`);
     await waitFor(`${app}.clippy.session && ${app}.clippy.session.source`);
-    const ask = async (question: string) => {
+    const ask = async (question: string, afterSend?: () => Promise<unknown>) => {
       const before = await page.evaluate<number>(`${app}.clippy.replies.length`);
       await page.evaluate(`window.__clippySteps = []`);
       await page.keyboard.press('!');
       await page.getByRole('textbox', { name: 'Question for Clippy' }).fill(question);
       await page.keyboard.press('Enter');
+      await afterSend?.();
       await waitFor(`${app}.clippy.replies.length > ${before}`, 120_000);
       const reply = await page.evaluate<string>(`${app}.clippy.replies.at(-1).text`);
       const steps = await page.evaluate<string[]>('window.__clippySteps');
@@ -122,6 +123,14 @@ try {
     console.log('▸ model: r2cmd');
     const disasm = await ask('Use radare2 to disassemble main and tell me its first instruction.');
     assert.ok(disasm.steps.some((s) => s.startsWith('r2 ›')), disasm.steps.join(' | '));
+
+    console.log('▸ model: answers and speaks in the language of the question');
+    await page.evaluate(`window.__spoken = []; speechSynthesis.speak = (u) => { window.__spoken.push(u.lang); setTimeout(() => u.onend?.(), 0); }`);
+    const spanish = await ask('¿Cuántas strings tiene este binario?', () => page.evaluate(`${app}.clippy.setVoiceEnabled(true)`));
+    await waitFor('window.__spoken.length > 0');
+    assert.match(await page.evaluate<string>('window.__spoken[0]'), /^es\b/);
+    assert.ok(spanish.reply.includes(String(state.counts.strings)), `expected ${state.counts.strings} strings: ${spanish.reply}`);
+    await page.evaluate(`${app}.clippy.setVoiceEnabled(false)`);
     assert.deepEqual(errors, []);
     console.log('r2clippy model checks passed.');
   }
