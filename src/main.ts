@@ -15,10 +15,11 @@ import { BlockRoom, InteriorPlan, type RoomArrival, type RoomExit } from './scen
 import { functionStrings } from './scene/entryvista';
 import { Hud, VIEW_SHORTCUTS, type ViewShortcut } from './ui/hud';
 import { Clippy } from './ui/clippy';
+import type { ClippyHost } from './ui/clippy-tools';
 import { Shell } from './ui/terminal';
 import { showPicker } from './ui/picker';
 import { Inspector } from './ui/inspector';
-import { Palette, type PaletteItem } from './ui/palette';
+import { Palette, rankItems, type PaletteItem } from './ui/palette';
 import { Minimap } from './ui/minimap';
 import { RoomMapSidebar } from './ui/roommap';
 import { corners, esc, h } from './ui/dom';
@@ -1321,6 +1322,74 @@ class App {
   }
 
   // ---------------------------------------------------------------- palette
+  /** wait for camera transitions and navigation to finish (bounded) */
+  private async settle(timeout = 12_000) {
+    const end = performance.now() + timeout;
+    const moving = () => this.busy || this.pendingView !== null || this.world.rig.flying;
+    while (moving() && performance.now() < end) await new Promise((r) => setTimeout(r, 100));
+  }
+
+  /** what r2clippy's tools may read and do (src/ui/clippy-tools.ts) */
+  clippyHost(): ClippyHost {
+    const w = this.world;
+    const settled = async (act: () => unknown) => {
+      await this.settle();
+      await act();
+      await this.settle();
+    };
+    return {
+      model: () => this.model,
+      info: () => this.info,
+      status: () => ({
+        ready: this.ready,
+        view: w.roomMap ? 'room_map' : w.view === 'interior' ? 'room' : w.view === 'function' ? 'core'
+          : w.view === 'constellation' ? 'callgraph' : w.rig.mode === 'walk' ? 'walk' : 'city',
+        camera: w.rig.mode,
+        selected: this.sel,
+        seek: this.seek,
+        depth: this.depth,
+        inspector: this.inspector.isOpen,
+      }),
+      search: (q, limit) => {
+        const items = this.paletteItems('').filter((it) => it.kind !== 'cmd');
+        const addr = this.paletteItems(q).filter((it) => it.kind === 'addr');
+        return [...addr, ...rankItems(items, q, null, limit)].slice(0, limit);
+      },
+      resolve: (expr) => this.resolve(expr),
+      settle: () => this.settle(),
+      focus: (fi, view, addr) => settled(() => {
+        if (!view) return this.openFn(fi, addr);
+        if (view === 'core') return this.openCore(fi, addr);
+        if (view === 'callgraph') {
+          return this.exclusive(() => (w.view === 'constellation' ? this.recenterTo(fi, true, addr) : this.doOpenGraph(fi, true, addr)));
+        }
+        if (w.view === 'city') return this.select(fi, { addr });
+        return this.exclusive(async () => {
+          await this.doToCity(false);
+          this.select(fi, { addr });
+        });
+      }),
+      goto: (addr) => settled(() => this.goto(addr)),
+      view: (view) => settled(() => {
+        if (view === 'overview') return this.showOverview();
+        if (view === 'drone' && w.rig.mode === 'drone') return;
+        this.requestView(view === 'walk' ? 'street' : view === 'callgraph' ? 'constellation' : view === 'room_map' ? 'map' : view);
+      }),
+      highlight: (what) => settled(async () => {
+        if (w.view !== 'city' || w.rig.mode === 'walk') await this.toCity();
+        if (what === 'strings') w.pulseStrings();
+        else if (what === 'imports') w.pulseImports();
+        else w.focusEntropy();
+      }),
+      history: (direction) => settled(() => (direction === 'back' ? this.back() : this.forward())),
+      inspector: (open, tab) => {
+        if (tab) this.inspector.setTab(tab);
+        this.inspector.toggle(open);
+      },
+      tour: () => this.startTour(),
+    };
+  }
+
   private paletteItems(q: string): PaletteItem[] {
     const m = this.model;
     const items: PaletteItem[] = [];
