@@ -305,10 +305,11 @@ export class Clippy {
   get inConversation() { return this.session?.conversation != null; }
 
   /** forget the conversation: the next question starts from scratch */
-  newConversation() {
+  newConversation(announce = true) {
     const session = this.session;
     if (!session) return;
     session.conversation = null;
+    if (!announce) return;
     if (!this.summoned) this.toggle();
     this.fortune('New conversation. Ask me anything about this binary.');
   }
