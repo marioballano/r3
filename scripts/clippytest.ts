@@ -112,6 +112,13 @@ try {
     await waitFor(`!${app}.busy && ${world}.view === 'constellation'`);
     assert.equal(await page.evaluate(`${app}.model.fns[${app}.sel].name`), main);
 
+    console.log('▸ model: a follow-up continues the conversation');
+    const thread = await page.evaluate<number>(`${app}.clippy.session.conversation`);
+    const followUp = await ask('And which functions does it call?');
+    assert.notEqual(await page.evaluate<number>(`${app}.clippy.session.conversation`), thread);
+    const callees = (info.callees as string[]).map((n) => n.split('.').at(-1)!);
+    assert.ok(callees.some((n) => followUp.reply.includes(n)), `expected one of ${callees.join(', ')}: ${followUp.reply}`);
+
     console.log('▸ model: r2cmd');
     const disasm = await ask('Use radare2 to disassemble main and tell me its first instruction.');
     assert.ok(disasm.steps.some((s) => s.startsWith('r2 ›')), disasm.steps.join(' | '));
