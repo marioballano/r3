@@ -463,6 +463,8 @@ class App {
       this.activeCity = active;
       this.cityOrder = [active, ...result.neighbors.map(({ fd, path }) => ({ fd, path }))].sort((a, b) => a.fd - b.fd);
       this.resetCityNavigation();
+      // another binary: Clippy's conversation was about the previous one
+      if (result.fd !== result.previousFd) this.clippy.newConversation(false);
       this.hud.setWalkHint('');
       this.showCityInfo(result.info, false);
       this.showCity(result.functions, false, walking);
