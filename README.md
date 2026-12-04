@@ -188,9 +188,17 @@ If the session lists the native r2ai plugin, open the console with `:` and send 
 
 With native r2ai active, press `!` to open the prompt or close it again. With **Voice** on, the prompt starts listening and focuses **Stop listening**. With **Voice** off, it focuses the text field. You can also open the prompt with **Ask Clippy**. **Send after dictation** is checked by default and submits the transcript when listening ends. Uncheck it to review the text before sending. Browser speech recognition needs HTTPS or localhost and uses the browser’s microphone and speech service. If your phone or computer routes input from paired Ray-Ban Meta glasses, Clippy can use that mic. You can also use the device’s dictation, including the on-glasses text composer on Meta Ray-Ban Display.
 
-Ask Clippy sends a plain chat question with the current view, function name, and basic block room address when available. It queues the question in the background on r2ai builds that support async tasks.
+Ask Clippy queues the question as an r2ai background task. r3 offers the model its own tools alongside r2ai's `r2cmd`, so Clippy can answer about the binary and move the view:
 
-**Audio** toggles the soundtrack and sound effects. **Voice** toggles Clippy’s speech and dictation. Clippy leans in and reads new messages aloud, then flies back when it finishes. It prefers natural, premium, or enhanced English voices available on the device. Use the play or stop button in the bubble to control a reply. Bubbles fade after a pause. Click Clippy or choose **Clippy reply history** in the palette to reopen a reply. Scroll inside long replies and use the arrows to browse the current session's history.
+- **Read:** `get_state` reports the open binary, its counts of functions, imports, strings, sections and symbols, and the current view, selection and seek. `search` searches like the palette. `function_info` gives one function's size, blocks, complexity, callers, callees and strings. `list_functions` ranks functions by size, callers, callees, complexity or blocks.
+- **Act:** `navigate` goes to a function, symbol, string or address, optionally in City, Call graph or Core. `open_view` switches views. Clippy also has `highlight`, `history`, `inspector` and `start_tour`.
+- **radare2:** each `r2cmd` call is approved automatically, except commands the 3D shell also blocks (`q`, `V`, `!`, `=!`, `#!`). If the model moves r2's seek this way, r3 follows it.
+
+While Clippy works, the bubble shows its last steps, such as `navigate › main · callgraph` or `r2 › pdf @ main`. A follow-up question continues the conversation, so "and who calls it?" knows what "it" is. Opening or switching binaries starts a new conversation, and so does **New Clippy conversation** in the palette. Replies come in the language of the question.
+
+Clippy uses whichever provider and model r2ai is configured with: `r2ai.api`, `r2ai.model` and `r2ai.baseurl`, with keys in `~/.config/r2ai/apikeys.txt` or an environment variable such as `ANTHROPIC_API_KEY`. r2ai builds without async tasks get a plain question with the current view and function name, without tools. `npx tsx scripts/clippytest.ts` checks the tools and, unless `R3_CLIPPY_LLM=0`, asks the configured model a few questions.
+
+**Audio** toggles the soundtrack and sound effects. **Voice** toggles Clippy’s speech and dictation. Clippy leans in and reads new messages aloud, then flies back when it finishes. It reads each reply in the reply's language and prefers natural, premium, or enhanced voices available on the device. Use the play or stop button in the bubble to control a reply. Bubbles fade after a pause. Click Clippy or choose **Clippy reply history** in the palette to reopen a reply. Scroll inside long replies and use the arrows to browse the current session's history.
 
 ## Headset (WebXR)
 
