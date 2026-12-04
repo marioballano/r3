@@ -110,17 +110,47 @@ function stepLabel(task: Task) {
   return `${task.pending_tool?.replace(/_/g, ' ')}${shown ? ` › ${shown}` : ''}`;
 }
 
-function englishVoice(voices: SpeechSynthesisVoice[]) {
+/** frequent words that give away the language of a reply */
+const STOPWORDS: Record<string, string[]> = {
+  en: ['the', 'and', 'is', 'it', 'of', 'to', 'in', 'this', 'that', 'you', 'with', 'function', 'calls'],
+  es: ['el', 'la', 'de', 'que', 'y', 'en', 'los', 'las', 'es', 'una', 'por', 'con', 'función', 'llama'],
+  fr: ['le', 'la', 'les', 'de', 'et', 'est', 'une', 'des', 'pour', 'dans', 'fonction', 'appelle'],
+  de: ['der', 'die', 'das', 'und', 'ist', 'nicht', 'mit', 'ein', 'eine', 'den', 'funktion', 'ruft'],
+  it: ['il', 'di', 'che', 'e', 'la', 'per', 'una', 'sono', 'non', 'della', 'funzione', 'chiama'],
+  pt: ['o', 'de', 'que', 'e', 'do', 'da', 'em', 'um', 'uma', 'não', 'função', 'chama'],
+};
+
+/** Best guess of a text's language (a primary tag such as 'es'); the browser's when unclear. */
+function textLanguage(text: string) {
+  const browser = (navigator.language || 'en').split(/[-_]/)[0].toLowerCase();
+  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  let best = browser;
+  let bestScore = 1;
+  for (const [lang, list] of Object.entries(STOPWORDS)) {
+    const set = new Set(list);
+    const score = words.reduce((n, w) => n + (set.has(w) ? 1 : 0), 0) + (lang === browser ? 0.5 : 0);
+    if (score > bestScore) {
+      best = lang;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** the best local, natural-sounding voice for a language (English prefers en-US, others the browser's region) */
+function voiceFor(voices: SpeechSynthesisVoice[], lang: string) {
+  const primary = new RegExp(`^${lang}(?:[-_]|$)`, 'i');
+  const region = lang === 'en' ? 'en-US' : navigator.language.toLowerCase().startsWith(lang) ? navigator.language : '';
   let best: SpeechSynthesisVoice | undefined;
   let bestScore = -Infinity;
   for (const voice of voices) {
-    if (!/^en(?:[-_]|$)/i.test(voice.lang)) continue;
+    if (!primary.test(voice.lang)) continue;
     const profile = `${voice.name} ${voice.voiceURI}`;
     let score = voice.localService ? 20 : 0;
     if (/\b(?:natural|neural|premium)\b/i.test(profile)) score += 12;
     else if (/\benhanced\b/i.test(profile)) score += 8;
     if (/\b(?:Ava|Allison|Aria|Evan|Jenny|Samantha|Serena|Sonia)\b/i.test(voice.name)) score += 3;
-    if (/^en[-_]US$/i.test(voice.lang)) score += 2;
+    if (region && voice.lang.replace('_', '-').toLowerCase() === region.toLowerCase()) score += 2;
     if (voice.default) score++;
     if (score <= bestScore) continue;
     best = voice;
@@ -733,9 +763,12 @@ export class Clippy {
     this.addressUntil = performance.now() + 2200;
     const speech = this.speech;
     if (!speech || !this.voiceEnabled) return;
-    const chunks = text.replace(/\s+/g, ' ').trim().match(/.{1,220}(?:\s|$)|.{1,220}/gu) ?? [];
+    // replies may carry Markdown emphasis and code marks: read the words, not the symbols
+    const spoken = text.replace(/[*_`#]+/g, '').replace(/\s+/g, ' ').trim();
+    const chunks = spoken.match(/.{1,220}(?:\s|$)|.{1,220}/gu) ?? [];
     if (!chunks.length) return;
-    const voice = englishVoice(speech.getVoices());
+    const lang = textLanguage(spoken);
+    const voice = voiceFor(speech.getVoices(), lang);
     const play = (index: number) => {
       if (!chunks[index]) {
         this.addressUntil = 0;
@@ -744,7 +777,7 @@ export class Clippy {
       }
       const utterance = new SpeechSynthesisUtterance(chunks[index]);
       if (voice) utterance.voice = voice;
-      utterance.lang = voice?.lang ?? 'en-US';
+      utterance.lang = voice?.lang ?? (lang === 'en' ? 'en-US' : lang);
       utterance.volume = 0.8;
       utterance.pitch = 1;
       utterance.rate = 0.97;
