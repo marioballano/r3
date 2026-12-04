@@ -1,4 +1,5 @@
 import type { R2Client } from '../net/client';
+import { CLIPPY_TOOLS, runClippyTool, type ClippyHost } from './clippy-tools';
 import { ClippyModel } from '../scene/clippy';
 import type { Engine } from '../scene/engine';
 import { h } from './dom';
@@ -9,6 +10,18 @@ const REPLY_INTERVAL = 1_000;
 const R2AI_PROMPT = /^r2ai\s+(?:-a\s+)?[^\s-]/;
 const QUEUED = /^\[async\]\s+task\s+\d+\s+queued\b/i;
 const TASK_LIST = 'r2ai -sj @e:r2ai.async.purge=false,r2ai.auto.yolo=false,scr.color=0';
+/** every Clippy question: async, r2cmd plus the r3 tools, each r2cmd waiting for r3's approval */
+const ASK_SETTINGS = 'r2ai.async=true,r2ai.async.purge=false,r2ai.async.r2cmd=true,r2ai.auto.yolo=false,r2ai.auto.query=false';
+/** the r2 command line is cut at about 4 KB: longer values go through data aliases */
+const LINE_MAX = 3000;
+/** r2cmd calls Clippy declines: they would quit or take over the r3 session, as in the 3D shell */
+const BLOCKED_R2 = /^(q|V|!|=!|#!)/;
+const ACTION_TOOLS = new Set(['navigate', 'open_view', 'history', 'start_tour']);
+const PREFACE = 'You are r2clippy, the assistant inside r3, a 3D radare2 frontend that shows the loaded binary as a city. '
+  + 'The user is looking at r3 while asking. Use the r3 tools for exact facts about the loaded binary and the view, '
+  + 'and to move or change the view when asked. Use r2cmd for anything else radare2 can tell, such as disassembly or decompilation. '
+  + 'Never guess numbers or addresses, read them from a tool. Keep answers short, they appear in a speech bubble and may be read aloud. '
+  + 'Answer in the language the user writes in.';
 const AI_UNAVAILABLE = 'Ask Clippy needs a native radare2 session with r2ai loaded.';
 const READ_GRACE = 10_000;
 const BUBBLE_FADE = 450;
@@ -23,10 +36,22 @@ const FORTUNES = [
 ];
 
 type Source = 'fortune' | 'sync' | 'async';
-type Task = { id: number; state: string; response?: string; output?: string; error?: string };
-type Session = { client: R2Client; source: Promise<Source>; polling: boolean; seen: Set<number>; working: boolean; nextFortuneAt: number };
+type Task = {
+  id: number; state: string; response?: string; output?: string; error?: string;
+  pending_tool?: string; pending_tool_args?: string; pending_tool_sequence?: number;
+};
+/** what a Clippy task did, to follow r2's seek when the model moved it with r2cmd */
+type TaskTrace = { r2: boolean; navigated: boolean };
+type Session = {
+  client: R2Client; source: Promise<Source>; polling: boolean; seen: Set<number>; working: boolean; nextFortuneAt: number;
+  /** the r3 tools registered with r2ai for this r2 session */
+  tools: Promise<void> | null;
+  /** tool calls already answered, as task:sequence */
+  answered: Set<string>;
+  traces: Map<number, TaskTrace>;
+  steps: string[];
+};
 type Reply = { text: string; scrollTop: number; shown: boolean };
-type PromptContext = { view: string; functionName?: string; basicBlockAddress?: string };
 type Recognition = {
   lang: string;
   onstart: (() => void) | null;
@@ -48,10 +73,39 @@ function plain(text: string) {
   return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
 }
 
-function promptJSON(context: PromptContext, question: string) {
+function promptJSON(fields: Record<string, unknown>) {
   // Keep radare2 operators inside JSON escapes until the model reads the text.
-  return JSON.stringify({ ...context, question }).replace(/[@;~$#|`'<>!&()*]/g, (ch) =>
+  return JSON.stringify(fields).replace(/[@;~$#|`'<>!&()*]/g, (ch) =>
     `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+function base64(text: string) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Run `before + payload + after`; a payload too long for one r2 line is rebuilt from data aliases. */
+async function longCommand(client: R2Client, before: string, payload: string, after = '') {
+  if (before.length + payload.length + after.length <= LINE_MAX) return client.cmd(before + payload + after);
+  const chunks = payload.match(/[^]{1,2800}/g) ?? [];
+  const names = chunks.map((_, i) => `$r3clippy${i}`);
+  try {
+    for (let i = 0; i < chunks.length; i++) await client.cmd(`${names[i]}=$${chunks[i]}`);
+    return await client.cmd(before + names.map((n) => `\`${n}\``).join('') + after);
+  } finally {
+    for (const name of names) await client.cmd(`${name}=`).catch(() => {});
+  }
+}
+
+/** A short line for the bubble while Clippy works. */
+function stepLabel(task: Task) {
+  let args: Record<string, unknown> = {};
+  try { args = JSON.parse(task.pending_tool_args || '{}'); } catch { /* shown without arguments */ }
+  if (task.pending_tool === 'r2cmd') return `r2 › ${String(args.command ?? '').trim()}`;
+  const shown = Object.values(args).filter((v) => typeof v === 'string' || typeof v === 'number').join(' · ');
+  return `${task.pending_tool?.replace(/_/g, ' ')}${shown ? ` › ${shown}` : ''}`;
 }
 
 function englishVoice(voices: SpeechSynthesisVoice[]) {
@@ -126,7 +180,7 @@ export class Clippy {
 
   constructor(private root: HTMLElement, private engine: Engine, private askButton: HTMLButtonElement,
     private voiceControl: HTMLButtonElement, private shell: Shell, private cameraInFlight: () => boolean,
-    private promptContext: () => PromptContext) {
+    private host: ClippyHost, private onR2Moved: (client: R2Client) => void) {
     this.el.append(this.bubble);
     this.previous.onclick = () => this.pageReply(-1);
     this.next.onclick = () => this.pageReply(1);
@@ -215,7 +269,10 @@ export class Clippy {
     this.askButton.hidden = true;
     this.sending = null;
     this.closePrompt();
-    const session = this.session = client ? { client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), working: false, nextFortuneAt: 0 } : null;
+    const session: Session | null = this.session = client ? {
+      client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), working: false, nextFortuneAt: 0,
+      tools: null, answered: new Set(), traces: new Map(), steps: [],
+    } : null;
     void session?.source.then((source) => {
       if (this.session === session) this.askButton.hidden = source === 'fortune';
     });
@@ -391,10 +448,16 @@ export class Clippy {
     this.updatePrompt();
     try {
       const source = await session.source;
-      const settings = source === 'async'
-        ? 'r2ai.async=true,r2ai.auto.query=false,r2ai.async.r2cmd=false,r2ai.async.tools=[]'
-        : 'r2ai.auto.query=false';
-      const command = `r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON(this.promptContext(), prompt)} @e:${settings}`;
+      let command: string;
+      if (source === 'async') {
+        await this.registerTools(session);
+        command = `r2ai ${promptJSON({ instructions: PREFACE, question: prompt })} @e:${ASK_SETTINGS}`;
+      } else {
+        const { view, selected } = this.host.status();
+        const functionName = selected === null ? undefined : this.host.model()?.fns[selected]?.name;
+        command = `r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON({ view, functionName, question: prompt })} @e:r2ai.auto.query=false`;
+      }
+      if (this.session !== session) return;
       const result = await session.client.cmd(command);
       if (this.session !== session) return;
       const reply = plain(result.text);
@@ -427,14 +490,71 @@ export class Clippy {
 
   private acceptReply(session: Session, reply: string) {
     session.nextFortuneAt = performance.now() + FORTUNE_INTERVAL;
-    if (QUEUED.test(reply)) session.working = true;
-    else this.addReplies([reply]);
+    if (QUEUED.test(reply)) {
+      session.working = true;
+      session.steps = [];
+      this.showingReply = false;
+    } else this.addReplies([reply]);
+  }
+
+  /** Offer the r3 tools to r2ai's async tasks in this r2 session (once per session). */
+  private registerTools(session: Session) {
+    session.tools ??= longCommand(session.client, 'r2ai -e async.tools=base64:', base64(JSON.stringify(CLIPPY_TOOLS))).then((r) => {
+      if (r.err) throw new Error('r2ai rejected the r3 tools.');
+    }).catch((error) => {
+      session.tools = null;
+      throw error;
+    });
+    return session.tools;
+  }
+
+  /** Answer one pending tool call: run an r3 tool, or approve an r2cmd. */
+  private async serviceTask(session: Session, task: Task) {
+    const key = `${task.id}:${task.pending_tool_sequence}`;
+    if (session.answered.has(key)) return;
+    session.answered.add(key);
+    const trace = session.traces.get(task.id) ?? { r2: false, navigated: false };
+    session.traces.set(task.id, trace);
+    this.addStep(session, stepLabel(task));
+    const seq = task.pending_tool_sequence ?? '';
+    if (task.state === 'wait-approve') {
+      let command = '';
+      try { command = String(JSON.parse(task.pending_tool_args || '{}').command ?? ''); } catch { /* declined below */ }
+      const blocked = !command.trim() || command.split(/[;|]/).some((part) => BLOCKED_R2.test(part.trim()));
+      if (!blocked) trace.r2 = true;
+      await session.client.cmd(`r2ai -${blocked ? 'sn' : 'sy'} ${task.id} ${seq}`);
+      return;
+    }
+    let args: unknown = {};
+    try { args = JSON.parse(task.pending_tool_args || '{}'); } catch { /* the tool reports missing arguments */ }
+    if (ACTION_TOOLS.has(task.pending_tool ?? '')) trace.navigated = true;
+    const result = await runClippyTool(this.host, task.pending_tool ?? '', args);
+    if (this.session !== session) return;
+    await longCommand(session.client, `r2ai -sr ${task.id} ${seq} `, base64(result));
+  }
+
+  private addStep(session: Session, step: string) {
+    session.steps.push(step.length > 90 ? `${step.slice(0, 89)}…` : step);
+    if (this.session !== session || this.showingReply) return;
+    this.showSteps(session);
+  }
+
+  /** the bubble shows what Clippy is doing until the reply arrives */
+  private showSteps(session: Session) {
+    if (!session.steps.length) return;
+    this.label.textContent = 'r2clippy · working…';
+    this.pager.hidden = true;
+    this.text.removeAttribute('tabindex');
+    this.text.textContent = session.steps.slice(-3).join('\n');
+    this.text.scrollTop = 0;
+    this.expires = performance.now() + READ_GRACE;
   }
 
   private schedule(delay: number) {
     window.clearTimeout(this.timer);
     const session = this.session;
-    if (!session || session.polling || !this.summoned || this.engine.presenting) return;
+    // a question in flight keeps being served even if Clippy is dismissed
+    if (!session || session.polling || (!this.summoned && !session.working) || this.engine.presenting) return;
     this.timer = window.setTimeout(() => void this.poll(session), delay);
   }
 
@@ -442,7 +562,7 @@ export class Clippy {
     session.polling = true;
     try {
       const source = await session.source;
-      if (this.session !== session || !this.summoned || this.engine.presenting) return;
+      if (this.session !== session || (!this.summoned && !session.working) || this.engine.presenting) return;
       if (source === 'async') await this.pollReplies(session);
       if (performance.now() >= session.nextFortuneAt && this.idleForFortune(session)) await this.pollFortune(session);
     } finally {
@@ -457,8 +577,15 @@ export class Clippy {
     const seen = new Set<number>();
     const replies: string[] = [];
     session.working = false;
+    let moved = false;
     for (const task of tasks) {
       if (!Number.isInteger(task?.id)) continue;
+      if (task.state === 'wait-frontend' || task.state === 'wait-approve') {
+        session.working = true;
+        await this.serviceTask(session, task);
+        if (this.session !== session) return;
+        continue;
+      }
       if (task.state !== 'complete' && task.state !== 'error') {
         session.working ||= task.state !== 'cancelled';
         continue;
@@ -466,7 +593,11 @@ export class Clippy {
       seen.add(task.id);
       if (session.seen.has(task.id)) continue;
       replies.push(plain(task.error || task.response || task.output || '') || 'r2ai returned no reply.');
+      const trace = session.traces.get(task.id);
+      if (trace?.r2 && !trace.navigated) moved = true;
+      session.traces.delete(task.id);
     }
+    if (moved) this.onR2Moved(session.client);
     session.seen = seen;
     if (session.working && !replies.length) this.model?.react('thinking', REPLY_INTERVAL / 1000);
     this.addReplies(replies);
@@ -634,7 +765,8 @@ export class Clippy {
       this.speak(this.replies[this.replyIndex].text);
     }
     const timeLeft = this.expires - now;
-    const show = available && timeLeft > 0 && this.text.hasChildNodes() && (this.showingReply || !this.session?.working);
+    const working = this.session?.working && this.session.steps.length > 0;
+    const show = available && timeLeft > 0 && this.text.hasChildNodes() && (this.showingReply || !this.session?.working || !!working);
     if (!show) {
       if (!this.el.hidden) this.hideBubble();
       return;

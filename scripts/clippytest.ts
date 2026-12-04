@@ -72,6 +72,52 @@ try {
 
   assert.deepEqual(errors, []);
   console.log('r2clippy tool checks passed.');
+
+  // The rest asks the model configured for r2ai (R3_CLIPPY_LLM=0 skips it).
+  if (process.env.R3_CLIPPY_LLM !== '0') {
+    await tool('open_view', { view: 'city' });
+    await page.evaluate(`(() => {
+      const clippy = ${app}.clippy;
+      clippy.setVoiceEnabled(false);
+      window.__clippySteps = [];
+      // record every step line the bubble shows while Clippy works
+      new MutationObserver(() => {
+        const label = document.querySelector('.r2clippy-label')?.textContent;
+        const text = document.querySelector('.r2clippy-text')?.textContent ?? '';
+        if (label?.includes('working')) for (const line of text.split('\\n')) if (!window.__clippySteps.includes(line)) window.__clippySteps.push(line);
+      }).observe(document.querySelector('.r2clippy'), { subtree: true, childList: true, characterData: true });
+    })()`);
+    await waitFor(`${app}.clippy.session && ${app}.clippy.session.source`);
+    const ask = async (question: string) => {
+      const before = await page.evaluate<number>(`${app}.clippy.replies.length`);
+      await page.evaluate(`window.__clippySteps = []`);
+      await page.keyboard.press('!');
+      await page.getByRole('textbox', { name: 'Question for Clippy' }).fill(question);
+      await page.keyboard.press('Enter');
+      await waitFor(`${app}.clippy.replies.length > ${before}`, 120_000);
+      const reply = await page.evaluate<string>(`${app}.clippy.replies.at(-1).text`);
+      const steps = await page.evaluate<string[]>('window.__clippySteps');
+      console.log(`  Q: ${question}\n  steps: ${steps.join(' | ')}\n  A: ${reply.replace(/\s+/g, ' ').slice(0, 300)}`);
+      return { reply, steps };
+    };
+
+    console.log('▸ model: facts come from the r3 tools');
+    const facts = await ask('Which binary is open and how many functions does it have?');
+    assert.ok(facts.reply.includes('r3-navigation-fixture'), facts.reply);
+    assert.ok(facts.reply.includes(String(total)), `expected ${total} functions: ${facts.reply}`);
+    assert.ok(facts.steps.some((s) => s.startsWith('get state')), facts.steps.join(' | '));
+
+    console.log('▸ model: navigation');
+    await ask('Take me to the main function and open its call graph.');
+    await waitFor(`!${app}.busy && ${world}.view === 'constellation'`);
+    assert.equal(await page.evaluate(`${app}.model.fns[${app}.sel].name`), main);
+
+    console.log('▸ model: r2cmd');
+    const disasm = await ask('Use radare2 to disassemble main and tell me its first instruction.');
+    assert.ok(disasm.steps.some((s) => s.startsWith('r2 ›')), disasm.steps.join(' | '));
+    assert.deepEqual(errors, []);
+    console.log('r2clippy model checks passed.');
+  }
 } finally {
   await browser.close();
 }
