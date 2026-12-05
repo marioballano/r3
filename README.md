@@ -245,12 +245,14 @@ A card follows the ray with what it points at.
 
 The left glove's keypad runs **WristOS**, a little wrist computer. Glance at your left wrist like a watch
 (forearm rolled palm-down across the body) and its screen lights up beside the forearm. Otherwise it dims
-to a one-line status. It has four tabs:
+to a one-line status. It has five tabs:
 
 - **STATUS**: view, file, selection, seek, scale.
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.
 - **HELP**: these controls and the keypad's.
+- **CLIPPY** (experimental): summon or dismiss r2clippy, talk to him, turn **Voice** on or off, start a new
+  conversation and reopen earlier replies.
 
 Poke the keypad with your right index finger (lift it off the trigger to point), or aim the right-hand ray at
 the screen and pull the trigger:
@@ -262,7 +264,31 @@ the screen and pull the trigger:
 | 1–9 · 0 | open item n on the page · next page |
 | B | back to STATUS |
 | « » | back / forward through your navigation history |
-| PROG | keep the screen on even when you're not looking at it | Camera flights move you with them: a short blink re-aims you towards the subject, and a
+| PROG | keep the screen on even when you're not looking at it |
+
+### r2clippy in the headset (experimental)
+
+Summon Clippy from the **CLIPPY** wrist tab (or with `?` before entering VR). He floats at arm's length,
+front left and a little low, and turns to face you. He stays put while you look around and catches up once you
+have looked well away. He keeps his size at every world scale. Point the ray at him and pull the trigger to
+talk. A magenta ring pulses while he listens, and his bubble shows what he hears. He sends the question when you
+stop speaking, or when you pull the trigger on him again. His steps, replies and fortunes appear in the bubble
+over his head and are read aloud as on the desktop. Point at a long reply and pull the trigger to turn the page;
+pages also turn by themselves. Questions go through the same r2ai tools as on the desktop, so "take me to main"
+flies you there in the headset.
+
+Talking needs browser speech recognition over HTTPS or localhost (see above), with microphone permission for
+the site. If the headset browser has no speech recognition, the CLIPPY tab and his bubble say so.
+
+The Quest browser has no speech synthesis, so there, and in any browser that can't speak (no voices), Clippy's
+replies are read by r3's server instead: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) through
+`kokoro-js`, in English with a natural female voice (`af_heart`), on the server's CPU (about a second per
+sentence). The page asks for a sentence or two at a time and plays them through Web Audio, which works in the
+headset. The first time a headset needs the voice, the server downloads the model (~325 MB) into
+`~/.cache/r3/models` (or `R3_MODELS`). Browsers with their own voices never use it. The CLIPPY tab shows which
+voice is in use and how the last attempt went, and **Test voice** says a line.
+
+Camera flights move you with them: a short blink re-aims you towards the subject, and a
 vignette narrows your peripheral view while you move. In tabletop mode, flights don't move you; the miniature
 re-centres when the view changes.
 
@@ -288,13 +314,14 @@ src/scene/    engine, camera rig (orbit/drone), city, call web, focus layer, con
               CFG core (+ dagre worker), ribbons (screen-space lines), halo, relays, world
 src/audio/    procedural score + sfx
 src/ui/       boot, picker, HUD, Inspector, palette, minimap, xterm shell
-src/xr/       WebXR: headset rig, controllers, comfort, in-headset text cards
+src/xr/       WebXR: headset rig, controllers, comfort, in-headset text cards, r2clippy in the headset
 src/xr/hands/ the data gloves: GLBs built by scripts/blender/hands (npm run hands), rigid skinning,
               button-driven poses (IWER hand poses, MIT), per-joint glow
 src/xr/wrist/  WristOS: tabs, screen, keypad labels and fingertip pokes
 scripts/      snap.ts (headless screenshots), wstest.ts (protocol smoke test),
               graphcheck.ts (call graph vs r2 axtj/afxj), navtest.ts (navigation e2e),
-              xrtest.ts + xrmock.js (WebXR e2e against a mocked headset)
+              xrtest.ts + xrmock.js (WebXR e2e against a mocked headset),
+              xrclippytest.ts (r2clippy in the mocked headset, with a scripted microphone)
 ```
 
 ## Dev helpers
@@ -305,6 +332,7 @@ npx tsx scripts/wstest.ts /usr/bin/grep              # needs the server running
 npx tsx scripts/graphcheck.ts /usr/bin/ssh fcn.00062ee0   # call graph == r2's axtj/afxj
 npx tsx scripts/navtest.ts /usr/bin/ssh              # end-to-end navigation test (needs `npm run dev`)
 npx tsx scripts/xrtest.ts /usr/bin/ssh shots/xr     # WebXR e2e with a mocked headset; saves stereo frames
+npx tsx scripts/xrclippytest.ts /tmp/r3-navigation-fixture   # r2clippy in the headset; needs r2ai and a model
 npx playwright install chromium                      # once
 npm run hands                                        # rebuild the glove GLBs (needs Blender 4.2+)
 FN=fcn.00062ee0 npm run snap -- /usr/bin/ssh shots  # needs `npm run dev`; writes shots/*.png
