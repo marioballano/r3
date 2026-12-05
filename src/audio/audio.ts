@@ -214,6 +214,29 @@ export class Audio {
     if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.3);
   }
 
+  /**
+   * Play a WAV of Clippy's voice (from r3's server, for browsers without speech synthesis). It skips the
+   * music's master gain: the Voice control mutes Clippy, not the Audio one. Null before `start()`.
+   */
+  async playVoice(wav: ArrayBuffer): Promise<{ stop(): void; ended: Promise<void> } | null> {
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+    const source = ctx.createBufferSource();
+    source.buffer = await ctx.decodeAudioData(wav);
+    const gain = ctx.createGain();
+    gain.gain.value = 0.9;
+    source.connect(gain).connect(ctx.destination);
+    const ended = new Promise<void>((resolve) => { source.onended = () => resolve(); });
+    source.start();
+    return {
+      stop: () => {
+        try { source.stop(); } catch { /* already stopped */ }
+      },
+      ended,
+    };
+  }
+
   setVolume(v: number) {
     this.volume = Math.max(0, Math.min(1, v));
     if (this.ctx && !this.muted) this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.2);

@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "concurrently -k -n srv,web -c magenta,cyan \"tsx watch server/index.ts\" \"vite\"",
     "dev:vr": "R3_LAN=1 npm run dev",
-    "server":"tsx server/index.ts",
+    "server": "tsx server/index.ts",
     "build": "tsc -b && vite build",
     "start": "NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc -b",
@@ -24,6 +24,7 @@
     "@xterm/xterm": "^5.5.0",
     "express": "^4.21.2",
     "gsap": "^3.12.7",
+    "kokoro-js": "^1.2.1",
     "postprocessing": "^6.37.0",
     "three": "^0.171.0",
     "tsx": "^4.19.2",

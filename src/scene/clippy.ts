@@ -11,7 +11,7 @@ const FACES = {
   interested: { lids: [1.02, 1.08], brows: [0.08, -0.22], lift: [0.04, 0.1], gaze: [0.07, 0.02] },
   speaking:   { lids: [1.12, 1.02], brows: [-0.11, -0.25], lift: [0.12, 0.06], gaze: [0, 0.04] },
 };
-type Face = keyof typeof FACES;
+export type Face = keyof typeof FACES;
 const IDLE_FACES: Face[] = ['curious', 'thinking', 'bored', 'surprised', 'interested', 'sad'];
 const CORNERS = [[-0.69, -0.55], [-0.69, 0.52], [0.69, 0.52], [0.69, -0.55]];
 const CORNER_INTERVAL = 7;
@@ -22,52 +22,16 @@ function tube(points: number[][], radius: number, material: THREE.Material, segm
   return new THREE.Mesh(new THREE.TubeGeometry(curve, segments, radius, 12), material);
 }
 
-/** Fly in a camera fixed to the HUD and render only the tile around Clippy. */
-export class ClippyModel {
-  private scene = new THREE.Scene();
-  private hudCamera = new THREE.PerspectiveCamera(55, 1, 0.1, 50);
-  private tileCamera = new THREE.PerspectiveCamera();
-  private renderer: THREE.WebGLRenderer;
-  private body = new THREE.Group();
+/** The paperclip itself: its wire, eyes and brows, and the face animation (HUD and headset). */
+export class ClippyFigure {
+  readonly body = new THREE.Group();
   private eyes: { eye: THREE.Group; pupil: THREE.Group; brow: THREE.Mesh; browY: number }[] = [];
-  private crop = new THREE.Matrix4();
-  private look = new THREE.Matrix4();
-  private facing = new THREE.Quaternion();
-  private tilt = new THREE.Quaternion();
-  private angles = new THREE.Euler();
-  private ray = new THREE.Raycaster();
-  private pointer = new THREE.Vector2();
-  private tile = 0;
-  private corner = 0;
-  private cornerTime = 0;
-  private flightPhase = 0;
-  private arrival = 0;
-  private approach = 0;
   private blinkAt = 0;
   private reaction: Face = 'curious';
   private reactUntil = 0;
-  readonly head = new THREE.Vector3();
-  readonly feet = new THREE.Vector3();
 
-  constructor(root: HTMLElement, private engine: Engine) {
-    this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setClearColor(0, 0);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    const canvas = this.renderer.domElement;
-    canvas.className = 'r2clippy-model';
-    canvas.style.removeProperty('display');
-    canvas.hidden = true;
-    root.append(canvas);
-
-    const studio = new RoomEnvironment();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(studio).texture;
-    pmrem.dispose();
-    studio.dispose();
-    this.scene.add(new THREE.HemisphereLight(0xe9faff, 0x725a9a, 1.6), this.body);
-    this.body.visible = false;
-
+  /** `envMap` lights the metal when the scene has no environment of its own */
+  constructor(envMap: THREE.Texture | null = null) {
     const steel = new THREE.MeshStandardMaterial({ color: 0x9caac2, metalness: 0.87, roughness: 0.26, envMapIntensity: 1.25 });
     const tip = new THREE.MeshStandardMaterial({ color: 0x66d8de, metalness: 0.64, roughness: 0.23, emissive: 0x0a2834 });
     const wire = [
@@ -113,11 +77,83 @@ export class ClippyModel {
       this.body.add(eye, brow);
       this.eyes.push({ eye, pupil, brow, browY });
     }
+    if (envMap) {
+      this.body.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (m instanceof THREE.MeshStandardMaterial) m.envMap = envMap;
+      });
+    }
+  }
+
+  /** show `face` until time `until` (engine time) */
+  react(face: Face, until: number) {
+    this.reaction = face;
+    this.reactUntil = until;
+  }
+
+  /** blink, look around and pull the face of the moment; `emphasis` (0-1) is how much it is talking to you */
+  animate(dt: number, t: number, { still, addressing, emphasis, face: forced }: { still: boolean; addressing: boolean; emphasis: number; face?: Face }) {
+    const { damp } = THREE.MathUtils;
+    const motion = still ? 0 : 1;
+    const face = FACES[forced ?? (addressing ? 'speaking' : t < this.reactUntil ? this.reaction : IDLE_FACES[Math.floor(t / 5.7) % IDLE_FACES.length])];
+    if (t > this.blinkAt + 0.16) this.blinkAt = t + 2.7 + Math.random() * 3.4;
+    const blink = still || t < this.blinkAt ? 1 : Math.max(0.09, 1 - Math.sin((t - this.blinkAt) * Math.PI / 0.16));
+    this.eyes.forEach(({ eye, pupil, brow, browY }, i) => {
+      eye.scale.y = damp(eye.scale.y, face.lids[i] * blink, 23, dt);
+      pupil.position.x = damp(pupil.position.x, face.gaze[0] + motion * 0.034 * Math.sin(t * 2.4 + i * 0.7), 9, dt);
+      pupil.position.y = damp(pupil.position.y, face.gaze[1] + motion * 0.028 * Math.sin(t * 1.8 + i * 0.6), 9, dt);
+      brow.rotation.z = damp(brow.rotation.z, face.brows[i], 9, dt);
+      brow.position.y = damp(brow.position.y, browY + face.lift[i] + emphasis * 0.055 * Math.sin(t * 8 + i * 0.9), 9, dt);
+    });
+  }
+}
+
+/** Fly in a camera fixed to the HUD and render only the tile around Clippy. */
+export class ClippyModel {
+  private scene = new THREE.Scene();
+  private hudCamera = new THREE.PerspectiveCamera(55, 1, 0.1, 50);
+  private tileCamera = new THREE.PerspectiveCamera();
+  private renderer: THREE.WebGLRenderer;
+  private figure = new ClippyFigure();
+  private body = this.figure.body;
+  private crop = new THREE.Matrix4();
+  private look = new THREE.Matrix4();
+  private facing = new THREE.Quaternion();
+  private tilt = new THREE.Quaternion();
+  private angles = new THREE.Euler();
+  private ray = new THREE.Raycaster();
+  private pointer = new THREE.Vector2();
+  private tile = 0;
+  private corner = 0;
+  private cornerTime = 0;
+  private flightPhase = 0;
+  private arrival = 0;
+  private approach = 0;
+  readonly head = new THREE.Vector3();
+  readonly feet = new THREE.Vector3();
+
+  constructor(root: HTMLElement, private engine: Engine) {
+    this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setClearColor(0, 0);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    const canvas = this.renderer.domElement;
+    canvas.className = 'r2clippy-model';
+    canvas.style.removeProperty('display');
+    canvas.hidden = true;
+    root.append(canvas);
+
+    const studio = new RoomEnvironment();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(studio).texture;
+    pmrem.dispose();
+    studio.dispose();
+    this.scene.add(new THREE.HemisphereLight(0xe9faff, 0x725a9a, 1.6), this.body);
+    this.body.visible = false;
   }
 
   react(face: Face, duration: number) {
-    this.reaction = face;
-    this.reactUntil = this.engine.time + duration;
+    this.figure.react(face, this.engine.time + duration);
   }
 
   hide() {
@@ -189,17 +225,7 @@ export class ClippyModel {
 
     this.body.updateMatrixWorld(true);
     const canvas = this.renderer.domElement;
-    const face = FACES[addressing ? 'speaking' : t < this.reactUntil ? this.reaction : IDLE_FACES[Math.floor(t / 5.7) % IDLE_FACES.length]];
-    if (t > this.blinkAt + 0.16) this.blinkAt = t + 2.7 + Math.random() * 3.4;
-    const blink = still || t < this.blinkAt ? 1 : Math.max(0.09, 1 - Math.sin((t - this.blinkAt) * Math.PI / 0.16));
-    this.eyes.forEach(({ eye, pupil, brow, browY }, i) => {
-      eye.scale.y = damp(eye.scale.y, face.lids[i] * blink, 23, dt);
-      pupil.position.x = damp(pupil.position.x, face.gaze[0] + motion * 0.034 * Math.sin(t * 2.4 + i * 0.7), 9, dt);
-      pupil.position.y = damp(pupil.position.y, face.gaze[1] + motion * 0.028 * Math.sin(t * 1.8 + i * 0.6), 9, dt);
-      brow.rotation.z = damp(brow.rotation.z, face.brows[i], 9, dt);
-      const emphasis = this.approach * 0.055 * Math.sin(t * 8 + i * 0.9);
-      brow.position.y = damp(brow.position.y, browY + face.lift[i] + emphasis, 9, dt);
-    });
+    this.figure.animate(dt, t, { still, addressing, emphasis: this.approach });
 
     const tile = Math.round(clamp(h * 0.45, 240, 520));
     if (tile !== this.tile) {

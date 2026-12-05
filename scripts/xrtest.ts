@@ -11,7 +11,7 @@ const BASE = process.env.R3_URL ?? 'http://127.0.0.1:5173';
 mkdirSync(OUT, { recursive: true });
 
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
-const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+const page = await browser.newPage({ viewport: { width: 1280, height: 640 }, ignoreHTTPSErrors: true });
 await page.addInitScript({ content: readFileSync(new URL('./xrmock.js', import.meta.url), 'utf8') });
 const errors: string[] = [];
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
@@ -201,12 +201,15 @@ await wait(500);
 await idle();
 check((await ev<number>(`window.__r3.sel`)) === sel0, '« went back in the history');
 // point the right ray at the NAV tab and pull the trigger
+const TAB_COUNT = await ev<number>(`import('/src/xr/wrist/tabs.ts').then((m) => m.TABS.length)`);
 await ev(`(() => {
   const sc = window.__r3.world.engine.scene, rig = sc.getObjectByName('xr-rig'), V = sc.position.constructor, M = sc.matrix.constructor;
   const scr = sc.getObjectByName('wristos-screen');
   scr.updateWorldMatrix(true, false);
   const w = scr.geometry.parameters.width, h = scr.geometry.parameters.height;
-  const u = (162 + 116 * 2 + 58) / 640, v = 1 - 29 / 500;
+  // tab bar layout from screen.ts: the tabs share the width the logo leaves, right-aligned
+  const tabs = ${TAB_COUNT}, tw = Math.min(116, Math.floor((640 - 100) / tabs));
+  const u = (640 - 14 - tw * tabs + tw * 2 + tw / 2) / 640, v = 1 - 29 / 500;
   const target = rig.worldToLocal(scr.localToWorld(new V((u - 0.5) * w, (v - 0.5) * h, 0)));
   const n = new V(0, 0, 1).transformDirection(scr.matrixWorld);
   const from = target.clone().addScaledVector(n, 0.3).add(new V(0.12, -0.05, 0));

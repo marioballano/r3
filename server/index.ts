@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { listDir } from './fsbrowse.js';
 import { Session } from './session.js';
+import { synthesize, TTS_MAX } from './tts.js';
 
 // R3_LAN=1 opens r3 to the network (a headset on Wi-Fi); an explicit R3_HOST still wins
 const HOST = process.env.R3_HOST ?? (process.env.R3_LAN ? '0.0.0.0' : '127.0.0.1');
@@ -29,6 +30,17 @@ app.get('/api/ls', async (req, res) => {
     res.json(await listDir(typeof req.query.path === 'string' ? req.query.path : undefined));
   } catch (e) {
     res.status(400).json({ error: (e as Error).message });
+  }
+});
+
+// Clippy's voice for browsers without speech synthesis (the Quest browser): { text } in, a WAV out (server/tts.ts)
+app.post('/api/tts', express.json({ limit: '32kb' }), async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text : '';
+  if (!text.trim() || text.length > TTS_MAX) return res.status(400).json({ error: `text must be 1 to ${TTS_MAX} characters` });
+  try {
+    res.type('audio/wav').set('Cache-Control', 'no-store').send(Buffer.from(await synthesize(text)));
+  } catch (e) {
+    res.status(422).json({ error: (e as Error).message });
   }
 });
 

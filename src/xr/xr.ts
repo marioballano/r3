@@ -6,6 +6,8 @@ import { hex } from '../types';
 import { TextPanel } from './panel';
 import { Gloves } from './hands/gloves';
 import { WristOS } from './wrist/os';
+import { XRClippy } from './clippy';
+import type { ClippyVR } from '../ui/clippy';
 import type { WristApp, WristCtx } from './wrist/tabs';
 import { EYE_HEIGHT } from '../scene/interior';
 
@@ -35,6 +37,8 @@ export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
   key(k: string): void;
   status(): { sel: number | null; seek: number | null; depth: number; ready: boolean };
+  /** r2clippy, once the HUD is up */
+  clippy(): ClippyVR | null;
 }
 
 interface Hand {
@@ -134,6 +138,8 @@ export class XRMode {
     },
   });
   private gloves = new Gloves();
+  /** r2clippy beside you: point at him and pull the trigger to talk */
+  private clippy: XRClippy;
   private tip = new TextPanel(640, 220, 1);
   private mode: Mode = 'vr';
   private scaleMode: Scale = 'life';
@@ -154,6 +160,7 @@ export class XRMode {
   /** walk mode: last frame's eye, so stick and physical head motion both go through the walk collisions */
   private lastEye: THREE.Vector3 | null = null;
   private bar: HTMLElement | null = null;
+  private clippyHover: 'body' | 'bubble' | null = null;
   private tipKey = '';
   private frame = 0;
 
@@ -171,6 +178,8 @@ export class XRMode {
     rig.add(head);
     this.tip.mesh.visible = false;
     rig.add(this.tip.mesh);
+    this.clippy = new XRClippy(this.renderer);
+    rig.add(this.clippy.root);
     this.engine.scene.add(rig);
 
     for (let i = 0; i < 2; i++) {
@@ -280,6 +289,7 @@ export class XRMode {
     const { world, engine } = this;
     this.rig.visible = false;
     this.tip.mesh.visible = false;
+    this.clippy.hide();
     world.xrRay = null;
     world.lod = null;
     world.setPassthrough(false);
@@ -443,6 +453,7 @@ export class XRMode {
     const right = this.hands.find((h) => h.source?.handedness === 'right');
     const tip = right && this.gloves.jointWorld(right.grip, 'index-finger-tip', TIP) ? TIP : null;
     this.os.update(dt, this.headWorld(), tip);
+    this.clippy.update(dt, this.engine.time, this.headLocal, this.headLocalQ, this.headWorld(), this.app.clippy());
     this.updatePointers();
     this.renderer.xr.updateCamera(this.head);
     this.cullingFrustum();
@@ -683,10 +694,16 @@ export class XRMode {
       const ray = (this.world.xrRay ??= new THREE.Ray());
       ray.origin.setFromMatrixPosition(h.ctl.matrixWorld);
       ray.direction.set(0, 0, -1).transformDirection(h.ctl.matrixWorld);
-      // on the wrist screen, the ray is WristOS's and the world doesn't pick through it
-      this.world.xrPickOff = this.os.ray(ray);
+      // on the wrist screen or on Clippy, the ray is theirs and the world doesn't pick through it
+      const onWrist = this.os.ray(ray);
+      const onClippy = this.clippy.ray(onWrist ? null : ray);
+      if (onClippy && onClippy !== this.clippyHover) this.pulse(this.active, 0.1, 10);
+      this.clippyHover = onClippy;
+      this.world.xrPickOff = onWrist || !!onClippy;
     } else {
       this.world.xrRay = null;
+      this.clippy.ray(null);
+      this.clippyHover = null;
       this.world.xrPickOff = this.os.ray(null);
     }
   }
@@ -703,6 +720,8 @@ export class XRMode {
     if (!this.hands[i]?.source) return;
     // pointing at the wrist screen: press what the ray is on
     if (i === this.active && this.os.click()) return this.pulse(i, 0.25, 15);
+    // pointing at Clippy: talk (or stop and send); at his bubble: next page
+    if (i === this.active && this.clippy.click(this.app.clippy())) return this.pulse(i, 0.3, 20);
     if (i !== this.active) {
       // first press of the other hand just takes over pointing
       this.active = i;
@@ -725,13 +744,13 @@ export class XRMode {
   private updatePointers() {
     const eye = this.headWorld();
     // the ray on the wrist screen ends there
-    const hit = this.os.rayPoint ?? this.world.hitPoint;
+    const hit = this.os.rayPoint ?? this.clippy.rayPoint ?? this.world.hitPoint;
     const pick = this.world.hovered;
     this.hands.forEach((h, i) => {
       const on = i === this.active && !!h.source;
       const mat = h.laser.material as THREE.MeshBasicMaterial;
       mat.opacity = on ? 0.8 : 0.22;
-      mat.color.set(on && (pick || this.os.hovering) ? 0xff2bd6 : 0x00f0ff);
+      mat.color.set(on && (pick || this.os.hovering || this.clippy.hovering) ? 0xff2bd6 : 0x00f0ff);
       // from the knuckle lens (or the controller) to the hit, or 6 m along the aim ray
       const start = new THREE.Vector3();
       if (!this.gloves.emitter(h.grip, start)) start.setFromMatrixPosition(h.ctl.matrixWorld);
@@ -807,6 +826,7 @@ export class XRMode {
       sel: st.sel,
       seek: st.seek,
       app: this.app,
+      clippy: this.app.clippy(),
     };
   }
 }

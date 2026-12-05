@@ -1,5 +1,6 @@
 import type { Model } from '../../model';
 import type { NavEntry } from '../../nav';
+import type { ClippyVR } from '../../ui/clippy';
 import { hex } from '../../types';
 import type { Row } from './screen';
 
@@ -28,6 +29,8 @@ export interface WristCtx {
   sel: number | null;
   seek: number | null;
   app: WristApp;
+  /** r2clippy, once the HUD is up */
+  clippy: ClippyVR | null;
 }
 
 export interface Item {
@@ -134,6 +137,43 @@ export function historyLabel(entry: NavEntry, name: string | null) {
   return `${view}${entry.drone ? ' (Drone)' : ''} ${name ? short(name) : 'city'}`;
 }
 
+/** one line of a reply for the list */
+const gist = (text: string) => {
+  const line = text.replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim();
+  return line.length > 34 ? `${line.slice(0, 33)}…` : line;
+};
+
+/** the end of a long line (a transcript grows at its end) */
+const tail = (text: string, n: number) => (text.length > n ? `…${text.slice(-(n - 1))}` : text);
+
+/** Experimental: summon r2clippy beside you and talk to him (point at him + trigger). */
+const clippy: Tab = {
+  name: 'CLIPPY',
+  view(c) {
+    const cl = c.clippy;
+    if (!cl) return { head: [{ text: 'r2clippy', style: 'title' }, { text: 'open a binary first', style: 'dim' }], items: [] };
+    const head: Row[] = [
+      { text: 'r2clippy · EXPERIMENTAL', style: 'group' },
+      { text: tail(cl.status(), 46), style: cl.isListening ? 'addr' : 'body' },
+    ];
+    if (cl.isSummoned) head.push({ text: 'point at him + trigger: talk, again: send', style: 'dim' });
+    head.push({ text: tail(cl.speechStatus(), 58), style: 'dim' });
+    const items: Entry[] = [
+      { text: cl.isSummoned ? 'Dismiss Clippy' : 'Summon Clippy', act: () => cl.toggle() },
+      { text: cl.isListening ? 'Stop and send' : 'Talk', note: 'or point at him', act: () => cl.talk() },
+      { text: 'Voice', note: cl.voiceOn ? 'ON' : 'OFF', act: () => cl.setVoiceEnabled(!cl.voiceOn) },
+    ];
+    items.push({ text: 'Test voice', act: () => cl.testVoice() });
+    if (cl.inConversation) items.push({ text: 'New conversation', act: () => cl.newConversation() });
+    const replies = cl.replyTexts;
+    if (replies.length) {
+      items.push({ group: `REPLIES (${replies.length}) · newest first` });
+      for (let i = replies.length - 1; i >= 0 && i >= replies.length - 27; i--) items.push({ text: gist(replies[i]), act: () => cl.openReply(i) });
+    }
+    return { head, items };
+  },
+};
+
 const help: Tab = {
   name: 'HELP',
   view(c) {
@@ -145,6 +185,7 @@ const help: Tab = {
           'R stick turn · rise / sink',
           c.view === 'function' ? 'R grip + flick  walk the flow' : 'L click depth  R click overview',
           'R grip + A  walk the streets',
+          'trigger on Clippy  talk to him',
         ]
       : [
           'L stick walk · grip run',
@@ -153,6 +194,7 @@ const help: Tab = {
           c.inside ? 'B previous view' : 'A enter the door in front',
           c.inside ? '' : 'B previous view · R grip + A orbit',
           'X call graph',
+          'trigger on Clippy  talk to him',
         ];
     return {
       head: [
@@ -168,4 +210,4 @@ const help: Tab = {
   },
 };
 
-export const TABS: Tab[] = [status, selection, nav, help];
+export const TABS: Tab[] = [status, selection, nav, help, clippy];

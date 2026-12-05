@@ -1,6 +1,7 @@
 import type { R2Client } from '../net/client';
+import { audio } from '../audio/audio';
 import { CLIPPY_TOOLS, runClippyTool, type ClippyHost } from './clippy-tools';
-import { ClippyModel } from '../scene/clippy';
+import { ClippyModel, type Face } from '../scene/clippy';
 import type { Engine } from '../scene/engine';
 import { h } from './dom';
 import type { Shell } from './terminal';
@@ -23,6 +24,7 @@ const PREFACE = 'You are r2clippy, the assistant inside r3, a 3D radare2 fronten
   + 'Never guess numbers or addresses, read them from a tool. Keep answers short, they appear in a speech bubble and may be read aloud. '
   + 'Answer in the language the user writes in.';
 const AI_UNAVAILABLE = 'Ask Clippy needs a native radare2 session with r2ai loaded.';
+const NOTICE_TIME = 7_000;
 const READ_GRACE = 10_000;
 const BUBBLE_FADE = 450;
 const REPLY_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Enter', ' ', 'Tab']);
@@ -43,7 +45,9 @@ type Task = {
 /** what a Clippy task did, to follow r2's seek when the model moved it with r2cmd */
 type TaskTrace = { r2: boolean; navigated: boolean };
 type Session = {
-  client: R2Client; source: Promise<Source>; polling: boolean; seen: Set<number>; working: boolean; nextFortuneAt: number;
+  client: R2Client; source: Promise<Source>; polling: boolean;
+  /** `source` once it has resolved */
+  kind: Source | null; seen: Set<number>; working: boolean; nextFortuneAt: number;
   /** the r3 tools registered with r2ai for this r2 session */
   tools: Promise<void> | null;
   /** tool calls already answered, as task:sequence */
@@ -56,6 +60,7 @@ type Session = {
 type Reply = { text: string; scrollTop: number; shown: boolean };
 type Recognition = {
   lang: string;
+  interimResults?: boolean;
   onstart: (() => void) | null;
   onend: (() => void) | null;
   onerror: ((event: { error: string }) => void) | null;
@@ -65,6 +70,36 @@ type Recognition = {
   abort(): void;
 };
 type RecognitionConstructor = new () => Recognition;
+
+/** What the headset shows of Clippy and how it drives him (src/xr/clippy.ts and the CLIPPY wrist tab). */
+export interface ClippyVR {
+  readonly isSummoned: boolean;
+  readonly isListening: boolean;
+  /** speaking, or just about to */
+  readonly addressing: boolean;
+  /** the face to pull until `until` (engine time) */
+  readonly reaction: { face: Face; until: number } | null;
+  readonly inConversation: boolean;
+  readonly voiceOn: boolean;
+  /** replies so far, oldest first */
+  readonly replyTexts: string[];
+  /** one line for the wrist: what Clippy is doing */
+  status(): string;
+  /** one line for the wrist: the browser's voices and how the last attempt to speak went */
+  speechStatus(): string;
+  /** say a test line (summons him) */
+  testVoice(): void;
+  toggle(): void;
+  /** start listening; while listening, stop and send what was heard */
+  talk(): void;
+  newConversation(): void;
+  setVoiceEnabled(enabled: boolean): void;
+  openReply(index: number): void;
+  /** per frame: the bubble to show over his head, if any (also brings up the next reply and reads it out) */
+  vrFrame(): { label: string; text: string; listening: boolean } | null;
+  /** keep the bubble up at least `ms` more */
+  holdBubble(ms: number): void;
+}
 
 function speechRecognitionConstructor() {
   const browser = window as Window & { SpeechRecognition?: RecognitionConstructor; webkitSpeechRecognition?: RecognitionConstructor };
@@ -159,6 +194,27 @@ function voiceFor(voices: SpeechSynthesisVoice[], lang: string) {
   return best;
 }
 
+/** text for r3's server voice, in pieces of a sentence or two (at most 900 characters, the server's limit is 1000) */
+function serverSpeechParts(text: string) {
+  const parts: string[] = [];
+  let part = '';
+  for (let sentence of text.split(/(?<=[.!?…])\s+/)) {
+    while (sentence.length > 900) {
+      const cut = sentence.lastIndexOf(' ', 900);
+      parts.push(sentence.slice(0, cut > 0 ? cut : 900));
+      sentence = sentence.slice(cut > 0 ? cut + 1 : 900);
+    }
+    // the first piece is short, so the voice starts soon; the rest can be longer
+    if (part && part.length + sentence.length + 1 > (parts.length ? 360 : 160)) {
+      parts.push(part);
+      part = '';
+    }
+    part = part ? `${part} ${sentence}` : sentence;
+  }
+  if (part) parts.push(part);
+  return parts;
+}
+
 async function listTasks(client: R2Client) {
   const result = await client.query<{ tasks: Task[] }>(TASK_LIST).catch(() => null);
   return Array.isArray(result?.tasks) ? result.tasks : null;
@@ -170,7 +226,7 @@ async function detect(client: R2Client): Promise<Source> {
   return await listTasks(client) ? 'async' : 'sync';
 }
 
-export class Clippy {
+export class Clippy implements ClippyVR {
   private el = h('div', { class: 'r2clippy', hidden: '' });
   private text = h('div', { class: 'r2clippy-text', role: 'status', 'aria-label': 'Clippy message' });
   private label = h('div', { class: 'r2clippy-label' });
@@ -196,6 +252,14 @@ export class Clippy {
   private sending: Session | null = null;
   private speech = typeof SpeechSynthesisUtterance === 'function' ? window.speechSynthesis : undefined;
   private utterance: SpeechSynthesisUtterance | null = null;
+  /** bumped by every stopSpeech(): callbacks of an older run do nothing */
+  private speechRun = 0;
+  /** voices that failed to speak in this page */
+  private brokenVoices = new Set<string>();
+  /** r3's server voice playing (browsers without speech synthesis) */
+  private playback: { stop(): void } | null = null;
+  /** how the last attempt to speak went, for the wrist */
+  private lastSpeech = 'not tried yet';
   private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private replies: Reply[] = [];
   private replyIndex = -1;
@@ -209,6 +273,11 @@ export class Clippy {
   private expires = 0;
   private addressUntil = 0;
   private lastFortune = -1;
+  private face: { face: Face; until: number } | null = null;
+  /** headset push-to-talk: the recognizer, what it heard so far, and the question waiting for its reply */
+  private vrRecognition: Recognition | null = null;
+  private vrHeard = '';
+  private vrQuestion = '';
 
   constructor(private root: HTMLElement, private engine: Engine, private askButton: HTMLButtonElement,
     private voiceControl: HTMLButtonElement, private shell: Shell, private cameraInFlight: () => boolean,
@@ -216,11 +285,10 @@ export class Clippy {
     this.el.append(this.bubble);
     this.previous.onclick = () => this.pageReply(-1);
     this.next.onclick = () => this.pageReply(1);
-    this.readButton.hidden = !this.speech;
     this.speech?.getVoices();
     this.readButton.onclick = () => {
       this.keepBubbleOpen();
-      if (this.utterance) this.stopSpeech();
+      if (this.speaking) this.stopSpeech();
       else this.speak(this.text.textContent ?? '');
     };
     this.bubble.addEventListener('pointerenter', () => { this.hoverBubble = true; });
@@ -286,14 +354,16 @@ export class Clippy {
       this.openHistory();
     }, true);
     engine.renderDesktopOverlay = (dt, t) => this.frame(dt, t);
+    // in a headset Clippy moves into the scene (src/xr/clippy.ts): only the desktop overlay goes away
     engine.renderer.xr.addEventListener('sessionstart', () => {
-      window.clearTimeout(this.timer);
       this.model?.hide();
       this.hideBubble();
       this.closePrompt();
-      this.stopSpeech();
     });
-    engine.renderer.xr.addEventListener('sessionend', () => this.schedule(0));
+    engine.renderer.xr.addEventListener('sessionend', () => {
+      this.stopVoice();
+      this.schedule(0);
+    });
   }
 
   connect(client: R2Client | null, wasm = false) {
@@ -302,12 +372,15 @@ export class Clippy {
     this.sending = null;
     this.closePrompt();
     const session: Session | null = this.session = client ? {
-      client, source: wasm ? Promise.resolve('fortune') : detect(client), polling: false, seen: new Set(), working: false, nextFortuneAt: 0,
+      client, source: wasm ? Promise.resolve('fortune') : detect(client), kind: null, polling: false, seen: new Set(), working: false, nextFortuneAt: 0,
       tools: null, answered: new Set(), traces: new Map(), steps: [], conversation: null,
     } : null;
     void session?.source.then((source) => {
+      session.kind = source;
       if (this.session === session) this.askButton.hidden = source === 'fortune';
     });
+    this.stopVoice();
+    this.vrQuestion = '';
     if (client) {
       this.stopSpeech();
       this.replies = [];
@@ -354,14 +427,171 @@ export class Clippy {
   toggle() {
     this.summoned = !this.summoned;
     if (this.summoned) {
-      this.model ??= new ClippyModel(this.root, this.engine);
-      this.model.react('surprised', 1.4);
+      // the desktop figure has its own renderer: not needed while the headset shows Clippy
+      if (!this.engine.presenting) this.model ??= new ClippyModel(this.root, this.engine);
+      this.react('surprised', 1.4);
     } else {
       this.hideBubble();
       this.closePrompt();
       this.stopSpeech();
+      this.stopVoice();
     }
     this.schedule(0);
+  }
+
+  // ------------------------------------------------------------------ headset (ClippyVR)
+  get isSummoned() { return this.summoned; }
+
+  get isListening() { return this.vrRecognition !== null; }
+
+  get addressing() { return this.speaking || performance.now() < this.addressUntil; }
+
+  /** reading aloud, with the browser's voice or r3's server one */
+  private get speaking() { return this.utterance !== null || this.playback !== null; }
+
+  get reaction() { return this.face; }
+
+  get voiceOn() { return this.voiceEnabled; }
+
+  get replyTexts() { return this.replies.map((r) => r.text); }
+
+  status() {
+    const session = this.session;
+    if (!session) return 'no binary open';
+    if (session.kind === 'fortune') return 'fortunes only: questions need native r2 with r2ai';
+    if (this.vrRecognition) return this.vrHeard ? `listening · “${this.vrHeard}”` : 'listening…';
+    if (this.sending || session.working) return session.steps.length ? `working · ${session.steps[session.steps.length - 1]}` : 'thinking…';
+    if (!this.summoned) return 'dismissed';
+    const why = this.voiceUnavailable();
+    return why ?? 'point at Clippy and pull the trigger to talk';
+  }
+
+  speechStatus() {
+    const engine = !this.speech ? 'no browser TTS' : `${this.speech.getVoices().length} voices`;
+    return `speech: ${engine} · ${this.lastSpeech}`;
+  }
+
+  testVoice() {
+    if (!this.summoned) this.toggle();
+    this.stopVoice();
+    const text = 'Hello, I am r2clippy. Can you hear me?';
+    this.notice(text);
+    this.speak(text);
+  }
+
+  /** why push-to-talk can't listen, if it can't */
+  private voiceUnavailable() {
+    if (!this.voiceEnabled) return 'Voice is off. Turn it on to talk to me.';
+    if (!this.speechRecognition) {
+      return window.isSecureContext ? 'This browser has no speech recognition.' : 'Speech recognition needs HTTPS.';
+    }
+    return null;
+  }
+
+  talk() {
+    if (this.vrRecognition) {
+      this.vrRecognition.stop();
+      return;
+    }
+    const session = this.session;
+    if (!session) return;
+    if (!this.summoned) this.toggle();
+    void session.source.then((source) => {
+      if (this.session !== session || this.vrRecognition || !this.summoned) return;
+      if (source === 'fortune') return this.notice(AI_UNAVAILABLE);
+      if (this.sending || session.working) return this.notice('Still working on your last question…');
+      const why = this.voiceUnavailable();
+      if (why) return this.notice(why);
+      this.startVoice(session);
+    });
+  }
+
+  private startVoice(session: Session) {
+    const SpeechRecognition = this.speechRecognition!;
+    const recognition = this.vrRecognition = new SpeechRecognition();
+    let final = '';
+    let failure = '';
+    this.vrHeard = '';
+    this.stopSpeech();
+    this.hideBubble();
+    recognition.lang = navigator.language;
+    recognition.interimResults = true;
+    recognition.onresult = ({ results }) => {
+      if (this.vrRecognition !== recognition) return;
+      const all = Array.from(results);
+      final = all.filter((r) => r.isFinal).map((r) => r[0].transcript).join(' ').trim();
+      this.vrHeard = all.map((r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
+    };
+    recognition.onerror = ({ error }) => {
+      failure = error === 'not-allowed' || error === 'service-not-allowed' ? 'I can’t use the microphone. Check its permission for this site.'
+        : error === 'audio-capture' ? 'No microphone available.'
+          : error === 'no-speech' ? 'I didn’t hear anything. Point at me and try again.'
+            : 'Speech recognition failed. Point at me and try again.';
+    };
+    recognition.onend = () => {
+      if (this.vrRecognition !== recognition) return;
+      this.vrRecognition = null;
+      const question = final || this.vrHeard;
+      this.vrHeard = '';
+      if (question && this.session === session) void this.vrSend(session, question);
+      else this.notice(failure || 'I didn’t catch that. Point at me and try again.');
+    };
+    this.react('interested', 30);
+    try {
+      recognition.start();
+    } catch {
+      this.vrRecognition = null;
+      this.notice('Could not start the microphone.');
+    }
+  }
+
+  private stopVoice() {
+    const recognition = this.vrRecognition;
+    this.vrRecognition = null;
+    this.vrHeard = '';
+    recognition?.abort();
+  }
+
+  private async vrSend(session: Session, question: string) {
+    if (this.sending) return;
+    this.sending = session;
+    this.vrQuestion = question;
+    this.react('thinking', 3);
+    try {
+      await this.query(session, question);
+    } catch (error) {
+      this.vrQuestion = '';
+      if (this.session === session) this.notice((error as Error).message);
+    } finally {
+      if (this.sending === session) this.sending = null;
+      this.schedule(0);
+    }
+  }
+
+  openReply(index: number) {
+    if (!this.replies[index]) return;
+    if (!this.summoned) this.toggle();
+    this.stopVoice();
+    this.saveReplyPosition();
+    this.showReply(index);
+    this.speak(this.replies[index].text);
+  }
+
+  vrFrame() {
+    if (!this.summoned) return null;
+    if (this.vrRecognition) return { label: 'r2clippy · listening', text: this.vrHeard || 'Ask me about this binary…', listening: true };
+    if (this.bubbleDue(true, performance.now())) return { label: this.label.textContent ?? '', text: this.text.textContent ?? '', listening: false };
+    if (this.vrQuestion && (this.sending || this.session?.working)) return { label: 'r2clippy · thinking…', text: `“${this.vrQuestion}”`, listening: false };
+    return null;
+  }
+
+  holdBubble(ms: number) {
+    this.expires = Math.max(this.expires, performance.now() + ms);
+  }
+
+  private react(face: Face, seconds: number) {
+    this.model?.react(face, seconds);
+    this.face = { face, until: this.engine.time + seconds };
   }
 
   togglePrompt() {
@@ -369,12 +599,13 @@ export class Clippy {
     else this.closePrompt();
   }
 
-  private setVoiceEnabled(enabled: boolean) {
+  setVoiceEnabled(enabled: boolean) {
     this.voiceEnabled = enabled;
     this.voiceControl.setAttribute('aria-pressed', String(enabled));
     this.readButton.disabled = !enabled;
     if (!enabled) {
       this.stopSpeech();
+      this.stopVoice();
       if (this.recognition) {
         const focused = document.activeElement === this.listen;
         this.stopListening();
@@ -491,30 +722,8 @@ export class Clippy {
     this.promptStatus.textContent = 'Sending to r2ai…';
     this.updatePrompt();
     try {
-      const source = await session.source;
-      let result;
-      if (source === 'async') {
-        if (session.working) throw new Error('Clippy is still answering the previous question.');
-        await this.registerTools(session);
-        if (this.session !== session) return;
-        const fresh = () => session.client.cmd(`r2ai ${promptJSON({ instructions: PREFACE, question: prompt })} @e:${ASK_SETTINGS}`);
-        // follow-ups continue the conversation; if that task can't be continued, start over
-        const previous = session.conversation;
-        result = previous === null ? await fresh()
-          : await longCommand(session.client, `r2ai -sc ${previous} `, base64(prompt), ` @e:${ASK_SETTINGS}`);
-        if (previous !== null && !QUEUED.test(plain(result.text)) && this.session === session) result = await fresh();
-        const queued = plain(result.text).match(QUEUED);
-        if (queued) session.conversation = Number(queued[1]);
-      } else {
-        const { view, selected } = this.host.status();
-        const functionName = selected === null ? undefined : this.host.model()?.fns[selected]?.name;
-        result = await session.client.cmd(`r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON({ view, functionName, question: prompt })} @e:r2ai.auto.query=false`);
-      }
+      await this.query(session, prompt);
       if (this.session !== session) return;
-      if (this.session !== session) return;
-      const reply = plain(result.text);
-      if (result.err || !reply) throw new Error('r2ai returned no reply.');
-      this.acceptReply(session, reply);
       this.sending = null;
       this.closePrompt();
       this.schedule(0);
@@ -526,6 +735,33 @@ export class Clippy {
         this.updatePrompt();
       }
     }
+  }
+
+  /** Ask r2ai: queue an async task (continuing the conversation) or wait for a synchronous answer. Throws on failure. */
+  private async query(session: Session, prompt: string) {
+    const source = await session.source;
+    let result;
+    if (source === 'async') {
+      if (session.working) throw new Error('Clippy is still answering the previous question.');
+      await this.registerTools(session);
+      if (this.session !== session) return;
+      const fresh = () => session.client.cmd(`r2ai ${promptJSON({ instructions: PREFACE, question: prompt })} @e:${ASK_SETTINGS}`);
+      // follow-ups continue the conversation; if that task can't be continued, start over
+      const previous = session.conversation;
+      result = previous === null ? await fresh()
+        : await longCommand(session.client, `r2ai -sc ${previous} `, base64(prompt), ` @e:${ASK_SETTINGS}`);
+      if (previous !== null && !QUEUED.test(plain(result.text)) && this.session === session) result = await fresh();
+      const queued = plain(result.text).match(QUEUED);
+      if (queued) session.conversation = Number(queued[1]);
+    } else if (source === 'sync') {
+      const { view, selected } = this.host.status();
+      const functionName = selected === null ? undefined : this.host.model()?.fns[selected]?.name;
+      result = await session.client.cmd(`r2ai Answer the question in this JSON object using the current r3 view as context: ${promptJSON({ view, functionName, question: prompt })} @e:r2ai.auto.query=false`);
+    } else throw new Error(AI_UNAVAILABLE);
+    if (this.session !== session) return;
+    const reply = plain(result.text);
+    if (result.err || !reply) throw new Error('r2ai returned no reply.');
+    this.acceptReply(session, reply);
   }
 
   /** Mirror synchronous answers and track queued questions from the shell. */
@@ -606,7 +842,7 @@ export class Clippy {
     window.clearTimeout(this.timer);
     const session = this.session;
     // a question in flight keeps being served even if Clippy is dismissed
-    if (!session || session.polling || (!this.summoned && !session.working) || this.engine.presenting) return;
+    if (!session || session.polling || (!this.summoned && !session.working)) return;
     this.timer = window.setTimeout(() => void this.poll(session), delay);
   }
 
@@ -614,7 +850,7 @@ export class Clippy {
     session.polling = true;
     try {
       const source = await session.source;
-      if (this.session !== session || (!this.summoned && !session.working) || this.engine.presenting) return;
+      if (this.session !== session || (!this.summoned && !session.working)) return;
       if (source === 'async') await this.pollReplies(session);
       if (performance.now() >= session.nextFortuneAt && this.idleForFortune(session)) await this.pollFortune(session);
     } finally {
@@ -651,13 +887,13 @@ export class Clippy {
     }
     if (moved) this.onR2Moved(session.client);
     session.seen = seen;
-    if (session.working && !replies.length) this.model?.react('thinking', REPLY_INTERVAL / 1000);
+    if (session.working && !replies.length) this.react('thinking', REPLY_INTERVAL / 1000);
     this.addReplies(replies);
   }
 
   private idleForFortune(session: Session) {
-    return this.session === session && this.summoned && !this.shell.isOpen && this.promptForm.hidden && !this.engine.presenting
-      && !session.working && !this.sending && this.nextUnshown >= this.replies.length && !this.utterance && performance.now() >= this.expires;
+    return this.session === session && this.summoned && !this.shell.isOpen && this.promptForm.hidden && !this.vrRecognition
+      && !session.working && !this.sending && this.nextUnshown >= this.replies.length && !this.speaking && performance.now() >= this.expires;
   }
 
   private async pollFortune(session: Session) {
@@ -678,22 +914,27 @@ export class Clippy {
       this.lastFortune = (this.lastFortune + offset) % FORTUNES.length;
       text = FORTUNES[this.lastFortune];
     }
+    this.notice(text, 12_000);
+    this.speak(text);
+    this.react('curious', 2.8);
+  }
+
+  /** a line of Clippy's own in the bubble, not read aloud */
+  private notice(text: string, ms = NOTICE_TIME) {
     this.showingReply = false;
     this.label.textContent = 'r2clippy';
     this.pager.hidden = true;
     this.text.removeAttribute('tabindex');
     this.text.textContent = text;
     this.text.scrollTop = 0;
-    this.expires = performance.now() + 12_000;
-    this.speak(text);
-    this.model?.react('curious', 2.8);
+    this.expires = performance.now() + ms;
   }
 
   private addReplies(texts: string[]) {
     if (!texts.length) return;
     for (const text of texts) this.replies.push({ text, scrollTop: 0, shown: false });
     this.updatePager();
-    this.model?.react('interested', 2.8);
+    this.react('interested', 2.8);
   }
 
   private pageReply(step: number) {
@@ -710,6 +951,7 @@ export class Clippy {
     this.showingReply = true;
     const reply = this.replies[index];
     reply.shown = true;
+    this.vrQuestion = '';
     while (this.replies[this.nextUnshown]?.shown) this.nextUnshown++;
     this.label.textContent = 'r2clippy · r2ai';
     this.text.tabIndex = 0;
@@ -751,30 +993,92 @@ export class Clippy {
 
   private stopSpeech() {
     this.addressUntil = 0;
-    if (!this.utterance) return;
+    this.speechRun++;
+    const { utterance, playback } = this;
+    if (!utterance && !playback) return;
     this.utterance = null;
-    this.speech?.cancel();
+    this.playback = null;
+    if (utterance) this.speech?.cancel();
+    playback?.stop();
     this.speechLabel(false);
+  }
+
+  /**
+   * The fallback for browsers that can't speak (no speech synthesis, as in the Meta Quest browser, or no
+   * voices at all): r3's server reads the text (server/tts.ts) and the page plays it through Web Audio.
+   * The server takes about a second a sentence, so the text goes a sentence or two at a time, the next
+   * one fetched while the last one plays.
+   */
+  private async speakFromServer(text: string, run: number) {
+    // speaking from the first request on, so nothing (an idle fortune) starts over it while the audio loads
+    this.playback = { stop() {} };
+    this.lastSpeech = 'loading (server voice)…';
+    const finish = (status: string) => {
+      this.lastSpeech = status;
+      if (run !== this.speechRun) return;
+      this.playback = null;
+      this.addressUntil = 0;
+      this.speechLabel(false);
+    };
+    const fetchWav = async (part: string) => {
+      const response = await fetch('/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: part }) });
+      if (!response.ok) throw new Error(`r3's server could not speak (HTTP ${response.status})`);
+      return response.arrayBuffer();
+    };
+    this.speechLabel(true);
+    const parts = serverSpeechParts(text);
+    try {
+      let next: Promise<ArrayBuffer> | null = fetchWav(parts[0]);
+      for (let i = 0; next; i++) {
+        const wav: ArrayBuffer = await next;
+        if (run !== this.speechRun) return;
+        next = i + 1 < parts.length ? fetchWav(parts[i + 1]) : null;
+        next?.catch(() => {}); // awaited on the next turn; an early failure isn't unhandled meanwhile
+        const playback = await audio.playVoice(wav);
+        if (!playback) throw new Error('audio has not started');
+        if (run !== this.speechRun) return playback.stop();
+        this.playback = playback;
+        this.lastSpeech = 'speaking (server voice)';
+        await playback.ended;
+        if (run !== this.speechRun) return finish('interrupted (server voice)');
+      }
+      finish('spoke (server voice)');
+    } catch (error) {
+      console.warn(`[r3] Clippy's server voice failed: ${(error as Error).message}`);
+      finish(`failed (server voice): ${(error as Error).message}`);
+    }
   }
 
   private speak(text: string) {
     this.stopSpeech();
-    if (!text || !this.summoned || !this.promptForm.hidden || this.engine.presenting) return;
+    if (!text || !this.summoned || !this.promptForm.hidden || this.vrRecognition) return;
     this.addressUntil = performance.now() + 2200;
-    const speech = this.speech;
-    if (!speech || !this.voiceEnabled) return;
+    if (!this.voiceEnabled) {
+      this.lastSpeech = 'Voice is off';
+      return;
+    }
     // replies may carry Markdown emphasis and code marks: read the words, not the symbols
     const spoken = text.replace(/[*_`#]+/g, '').replace(/\s+/g, ' ').trim();
     const chunks = spoken.match(/.{1,220}(?:\s|$)|.{1,220}/gu) ?? [];
     if (!chunks.length) return;
+    const speech = this.speech;
+    if (!speech) {
+      void this.speakFromServer(spoken, this.speechRun);
+      return;
+    }
     const lang = textLanguage(spoken);
-    const voice = voiceFor(speech.getVoices(), lang);
+    const voices = speech.getVoices().filter((v) => !this.brokenVoices.has(v.voiceURI));
+    let voice = voiceFor(voices, lang);
+    const run = this.speechRun;
+    const done = () => {
+      if (run !== this.speechRun) return;
+      this.utterance = null;
+      this.addressUntil = 0;
+      this.speechLabel(false);
+    };
     const play = (index: number) => {
-      if (!chunks[index]) {
-        this.addressUntil = 0;
-        this.speechLabel(false);
-        return;
-      }
+      if (run !== this.speechRun) return;
+      if (!chunks[index]) return done();
       const utterance = new SpeechSynthesisUtterance(chunks[index]);
       if (voice) utterance.voice = voice;
       utterance.lang = voice?.lang ?? (lang === 'en' ? 'en-US' : lang);
@@ -782,46 +1086,104 @@ export class Clippy {
       utterance.pitch = 1;
       utterance.rate = 0.97;
       this.utterance = utterance;
+      const sent = performance.now();
+      let started = false;
+      // macOS Chrome lists voices that never speak (not downloaded, or Siri's), and its queue can stall:
+      // a voice that errors, ends at once or stays silent is dropped for the browser's default voice
+      const failed = (why: string) => {
+        window.clearTimeout(watchdog);
+        if (this.utterance !== utterance || run !== this.speechRun) return;
+        console.warn(`[r3] Clippy's speech failed with ${voice ? `the voice “${voice.name}” (${voice.lang})` : 'the default voice'}: ${why}`);
+        this.lastSpeech = `failed (${voice ? voice.name : 'default voice'}): ${why}`;
+        if (!voice) {
+          speech.cancel();
+          // a browser with the API but no voices at all can't speak: r3's server reads the rest
+          if (!speech.getVoices().length) {
+            this.utterance = null;
+            void this.speakFromServer(chunks.slice(index).join(' '), run);
+            return;
+          }
+          // otherwise the browser's or the system's speech engine is stuck
+          if (why === 'it never started') {
+            console.warn('[r3] The speech engine isn’t answering. On macOS, run `killall speechsynthesisd` (or restart the browser); `say hello` in Terminal tells whether macOS speech works.');
+          }
+          return done();
+        }
+        this.brokenVoices.add(voice.voiceURI);
+        voice = undefined;
+        speech.cancel();
+        // Chrome drops a speak() that comes right after cancel()
+        window.setTimeout(() => play(index), 80);
+      };
+      // Chrome fires start as soon as a voice begins; nothing after 4 s means the engine never took it
+      const watchdog = window.setTimeout(() => { if (!started) failed('it never started'); }, 4_000);
+      utterance.onstart = () => {
+        started = true;
+        this.lastSpeech = `spoke with ${voice ? voice.name : 'the default voice'}`;
+      };
       utterance.onend = () => {
-        if (this.utterance !== utterance) return;
-        this.utterance = null;
+        window.clearTimeout(watchdog);
+        if (this.utterance !== utterance || run !== this.speechRun) return;
+        // a voice that can't speak ends at once; real speech of a chunk takes far longer
+        if (!started && performance.now() - sent < Math.min(800, chunks[index].length * 25)) return failed('it ended without speaking');
         play(index + 1);
       };
-      utterance.onerror = () => {
-        if (this.utterance !== utterance) return;
-        this.utterance = null;
-        this.speechLabel(false);
+      utterance.onerror = ({ error }) => {
+        if (error === 'interrupted' || error === 'canceled') {
+          window.clearTimeout(watchdog);
+          return;
+        }
+        if (error === 'not-allowed') {
+          window.clearTimeout(watchdog);
+          console.warn('[r3] Clippy can’t speak until you click or press a key in the page.');
+          this.lastSpeech = 'not allowed before a click in the page';
+          if (this.utterance === utterance) done();
+          return;
+        }
+        failed(error);
       };
       try {
         speech.speak(utterance);
-      } catch {
-        this.utterance = null;
-        this.speechLabel(false);
+      } catch (error) {
+        failed(String(error));
       }
     };
     this.speechLabel(true);
-    play(0);
+    // a queue left speaking or paused (Chrome can stall it) would hold ours back: clear it first
+    const stale = speech.speaking || speech.pending;
+    if (stale) speech.cancel();
+    if (speech.paused) speech.resume();
+    if (stale) window.setTimeout(() => play(0), 80);
+    else play(0);
   }
 
-  private frame(dt: number, t: number) {
-    if (!this.model) return;
-    const reducedMotion = this.reducedMotion.matches;
-    const reading = !this.el.hidden && (this.hoverBubble || this.el.contains(document.activeElement));
-    const now = performance.now();
-    const addressing = this.utterance !== null || now < this.addressUntil;
-    const canShowBubble = !this.shell.isOpen && this.promptForm.hidden;
-    const patrol = canShowBubble && this.el.hidden && !addressing && this.engine.idleSeconds > 1.2 && !this.cameraInFlight();
-    const drawn = this.model.render(dt, t, { summoned: this.summoned, still: reducedMotion, reading, addressing, patrol });
-    const { head, feet } = this.model;
-    const available = drawn && this.summoned && canShowBubble && Math.abs(head.x) < 1 && Math.abs(head.y) < 1;
+  /** Bring up the next unread reply (and read it out) when the bubble can show; whether the bubble is up. */
+  private bubbleDue(available: boolean, now: number) {
     if (available && this.nextUnshown < this.replies.length && (!this.showingReply || now >= this.expires)) {
       this.saveReplyPosition();
       this.showReply(this.nextUnshown);
       this.speak(this.replies[this.replyIndex].text);
     }
-    const timeLeft = this.expires - now;
     const working = this.session?.working && this.session.steps.length > 0;
-    const show = available && timeLeft > 0 && this.text.hasChildNodes() && (this.showingReply || !this.session?.working || !!working);
+    return available && this.expires > now && this.text.hasChildNodes() && (this.showingReply || !this.session?.working || !!working);
+  }
+
+  private frame(dt: number, t: number) {
+    if (!this.model) {
+      if (!this.summoned) return;
+      this.model = new ClippyModel(this.root, this.engine);
+    }
+    const reducedMotion = this.reducedMotion.matches;
+    const reading = !this.el.hidden && (this.hoverBubble || this.el.contains(document.activeElement));
+    const now = performance.now();
+    const addressing = this.speaking || now < this.addressUntil;
+    const canShowBubble = !this.shell.isOpen && this.promptForm.hidden;
+    const patrol = canShowBubble && this.el.hidden && !addressing && this.engine.idleSeconds > 1.2 && !this.cameraInFlight();
+    const drawn = this.model.render(dt, t, { summoned: this.summoned, still: reducedMotion, reading, addressing, patrol });
+    const { head, feet } = this.model;
+    const available = drawn && this.summoned && canShowBubble && Math.abs(head.x) < 1 && Math.abs(head.y) < 1;
+    const show = this.bubbleDue(available, now);
+    const timeLeft = this.expires - now;
     if (!show) {
       if (!this.el.hidden) this.hideBubble();
       return;

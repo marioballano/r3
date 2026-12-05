@@ -122,7 +122,8 @@ export class Screen {
     const barH = 58;
     this.text('WRIST', 22, barH / 2 - 9, `800 17px Orbitron, sans-serif`, '#ff2bd6', 'rgba(255,43,214,0.9)');
     this.text('OS', 22, barH / 2 + 10, `800 17px Orbitron, sans-serif`, '#00f0ff', 'rgba(0,240,255,0.8)');
-    const tw = 116;
+    // the tabs share what the logo leaves
+    const tw = Math.min(116, Math.floor((W - 100) / f.tabs.length));
     const tx0 = W - 14 - tw * f.tabs.length;
     f.tabs.forEach((t, i) => {
       const x0 = tx0 + i * tw;

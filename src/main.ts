@@ -123,6 +123,7 @@ class App {
     this.xr = new XRMode(this.world, {
       key: (key) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
       status: () => ({ sel: this.sel, seek: this.seek, depth: this.depth, ready: this.ready }),
+      clippy: () => this.clippy ?? null,
       // WristOS
       openFn: (fi, site) => this.openFn(fi, site),
       goto: (addr) => this.goto(addr),

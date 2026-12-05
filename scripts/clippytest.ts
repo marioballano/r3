@@ -10,7 +10,7 @@ const browser = await chromium.launch({
   channel: process.env.R3_CHROME_CHANNEL,
   args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
 });
-const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: true });
 const errors: string[] = [];
 page.on('pageerror', (error) => errors.push(error.message));
 
