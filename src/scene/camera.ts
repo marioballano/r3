@@ -5,7 +5,7 @@ import type { Engine } from './engine';
 
 export type CamMode = 'orbit' | 'drone' | 'walk';
 
-const WALK_LOOK_SPEED = 0.0028;
+const WALK_LOOK_SPEED = 0.0068;
 const DRONE_LOOK_SPEED = 0.0022;
 /** some Chrome/Windows setups report one huge movement right after the pointer is captured */
 const MAX_LOOK_DELTA = 500;
