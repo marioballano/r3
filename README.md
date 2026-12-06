@@ -225,11 +225,11 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | trigger (either hand) | select what the ray points at; press twice quickly to dive into the core / follow a call |
 | A · B | open Core or visit the selected block's room · return to the previous view (like `Enter` · `Esc`) |
 | X · Y | call-graph constellation · world scale: life size → giant ×12 → tabletop |
-| left stick (+ grip to boost) | fly where you look |
+| left stick (+ grip to boost) | fly where your right hand points |
 | right stick | snap turn 30° · rise / sink |
 | right grip + right-stick flick | core: walk the control flow (↓ fall-through, → taken, ↑ predecessor, ← back) |
 | right grip + A | walk the streets (like `G`), and back to orbit from the street |
-| on foot: left stick (+ grip to run) | walk where you look; walk through a lit arch to enter its building |
+| on foot: left stick (+ grip to run) | walk where your right hand points; walk through a lit arch to enter its building |
 | on foot: A · B | enter the door in front or take the room exit you face · return to the previous view |
 | left stick click · right stick click | focus depth 1/2/3 · overview |
 
