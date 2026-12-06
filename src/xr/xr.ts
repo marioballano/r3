@@ -345,6 +345,16 @@ export class XRMode {
     return out.copy(this.headLocal).multiplyScalar(this.S).applyQuaternion(this.rig.quaternion).add(this.rig.position);
   }
 
+  /**
+   * The direction the left stick moves you along (world): the right controller's pointing ray,
+   * or the head while that controller is missing or has lost tracking.
+   */
+  private steerQ() {
+    const r = this.hands.find((h) => h.source?.handedness === 'right' && h.source.targetRayMode === 'tracked-pointer');
+    const local = r && r.ctl.visible ? r.ctl.quaternion : this.headLocalQ;
+    return this.rig.quaternion.clone().multiply(local);
+  }
+
   private headYaw() {
     return yawOf(this.rig.quaternion.clone().multiply(this.headLocalQ));
   }
@@ -554,7 +564,7 @@ export class XRMode {
     const L = this.side('left');
     const R = this.side('right');
     const speed = SPEED[this.scaleMode] * this.S;
-    const q = this.rig.quaternion.clone().multiply(this.headLocalQ);
+    const q = this.steerQ();
     let boost = 1;
     if (L >= 0) {
       const gp = this.gamepad(L)!;
@@ -591,7 +601,7 @@ export class XRMode {
 
   /**
    * On foot (the streets, and the corridors and rooms behind the entrances): the left stick walks
-   * along the ground where you look, the feet stay on the walk floor (your real height on top), and
+   * along the ground where the right hand points, the feet stay on the walk floor (your real height on top), and
    * every eye movement, stick or physical, runs through the desktop's walk collisions. Those also
    * detect the arches and doorways, so walking through an entrance enters the building.
    */
@@ -607,7 +617,7 @@ export class XRMode {
     if (!busy && L >= 0) {
       const gp = this.gamepad(L)!;
       const s = this.stick(gp);
-      const q = this.rig.quaternion.clone().multiply(this.headLocalQ);
+      const q = this.steerQ();
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
       if (!wr.zeroGravity) fwd.setY(0);
       if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1).applyQuaternion(this.rig.quaternion);
