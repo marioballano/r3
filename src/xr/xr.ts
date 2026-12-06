@@ -32,6 +32,8 @@ const RUN = 9;
 const WALK_STEP = 0.13;
 /** nominal eye-buffer size that screen-space line widths are measured against in the headset */
 const EYE_PX = 1400;
+/** display refresh rate to ask for (Quest 3 runs at 72 Hz unless a page asks otherwise) */
+const TARGET_HZ = 90;
 
 export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
@@ -257,8 +259,22 @@ export class XRMode {
       const session = await navigator.xr!.requestSession(type, { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
       this.mode = mode;
       await this.renderer.xr.setSession(session);
+      void this.setFrameRate(session, TARGET_HZ);
     } catch (e) {
       console.warn('[r3] WebXR session failed', e);
+    }
+  }
+
+  /** ask for `hz` if the headset offers it, else the highest rate below it; stay on the default otherwise */
+  private async setFrameRate(session: XRSession, hz: number) {
+    const rates = session.supportedFrameRates;
+    if (!rates?.length || typeof session.updateTargetFrameRate !== 'function') return;
+    const pick = Array.from(rates).filter((r) => r <= hz).sort((a, b) => b - a)[0];
+    if (!pick || pick === session.frameRate) return;
+    try {
+      await session.updateTargetFrameRate(pick);
+    } catch (e) {
+      console.warn('[r3] could not set XR frame rate', pick, e);
     }
   }
 
