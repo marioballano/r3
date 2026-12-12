@@ -1,7 +1,31 @@
-export interface FacadeRecipe {
+export interface ShaderRecipe {
   vertexShader: string;
   fragmentShader: string;
+}
+
+export interface FacadeRecipe extends ShaderRecipe {
   texture?: string;
+}
+
+export type Triple = [number, number, number];
+
+export interface PropInstance {
+  position: Triple;
+  scale: Triple;
+  rotation?: Triple;
+  color?: number;
+}
+
+export interface PropBatch {
+  name: string;
+  shape: 'box' | 'sphere' | 'cylinder' | { positions: Float32Array; indices?: Uint16Array | Uint32Array };
+  instances: PropInstance[];
+}
+
+export interface PropsRecipe {
+  kind: 'props';
+  scope?: 'city' | 'world';
+  batches: PropBatch[];
 }
 
 export interface PreparedWorld {

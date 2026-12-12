@@ -1,7 +1,7 @@
 // Builds run against a temporary copy of the world. The working tree can be edited independently.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +36,6 @@ try {
   await mkdir(path.join(temp, 'shaders'));
   await cp(path.join(root, 'src/shaders/glsl.ts'), path.join(temp, 'shaders/glsl.ts'));
   const source = await readFile(facade, 'utf8');
-  const png = await readFile(texture);
   server = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
     cwd: root, env: { ...process.env, R3_LIVE: '1', R3_LAN: '', R3_HOST: '127.0.0.1', R3_PORT: '0', R3_WORLD_DIR: directory, R3_LIVE_SHELL: shell },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -90,9 +89,9 @@ try {
     assert.ok(await page.evaluate(`${app}.world.city.material !== __liveBefore.material && ${app}.world.city.material.uniforms.uFacadeMap.value === __liveBefore.texture`));
     await page.evaluate(`__liveBefore.material = ${app}.world.city.material`);
 
-    await writeFile(texture, Buffer.concat([png, Buffer.from('new texture bytes')]));
+    await writeFile(texture, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==', 'base64'));
     const textureRevision = await next(shaderRevision);
-    assert.ok(await page.evaluate(`${app}.world.city.material === __liveBefore.material && ${app}.world.city.material.uniforms.uFacadeMap.value !== __liveBefore.texture`));
+    assert.ok(await page.evaluate(`${app}.world.city.material === __liveBefore.material && ${app}.world.city.material.uniforms.uFacadeMap.value.image.width === 1`));
 
     await writeFile(facade, valid.replace('col = applyFog', 'invalid_identifier = applyFog'));
     await wait(`${app}.live.diagnostic.includes('invalid_identifier')`);
@@ -105,7 +104,45 @@ try {
     process.kill(Number(compilerPid), 'SIGTERM');
     await until(() => compiler() !== compilerPid && compiler(), 'restarted world compiler');
     await writeFile(facade, source);
-    await next(textureRevision);
+    let revision = await next(textureRevision);
+
+    const sky = path.join(directory, 'sky.world.ts');
+    const skySource = await readFile(sky, 'utf8');
+    const greenSky = skySource.replace('col * uIntensity', 'col * vec3(0.7, 1.0, 0.8) * uIntensity');
+    await page.evaluate(`Object.assign(__liveBefore, { sky: ${app}.world.sky.mesh, ground: ${app}.world.ground.mesh })`);
+    await writeFile(sky, greenSky);
+    revision = await next(revision);
+    assert.ok(await page.evaluate(`${app}.world.sky.mesh !== __liveBefore.sky && ${app}.world.ground.mesh === __liveBefore.ground`));
+    await page.evaluate(`__liveBefore.sky = ${app}.world.sky.mesh`);
+
+    const rain = path.join(directory, 'rain.world.ts');
+    const rainSource = await readFile(rain, 'utf8');
+    const alteredRain = rainSource.replace('columns: 70', 'columns: 24');
+    await writeFile(rain, alteredRain);
+    revision = await next(revision);
+    await page.evaluate(`window.__steady = { ...${app}.world.engine.renderer.info.memory };`);
+
+    const props = path.join(directory, 'beacon.world.ts');
+    await writeFile(props, `export default () => ({ kind: 'props', batches: [
+      { name: 'beacon', shape: { positions: new Float32Array([-1, 0, 0, 1, 0, 0, 0, 2, 0]) },
+        instances: [{ position: [0, 35, 0], scale: [2, 2, 2], color: 0xffaa44 }] }
+    ] });`);
+    revision = await next(revision);
+    assert.ok(await page.evaluate(`${app}.world.engine.scene.getObjectByName('world-props:beacon').children[0].isInstancedMesh`));
+    assert.ok(await page.evaluate(`${app}.world.sky.mesh === __liveBefore.sky`));
+    await unlink(props);
+    revision = await next(revision);
+    assert.equal(await page.evaluate(`!!${app}.world.engine.scene.getObjectByName('world-props:beacon')`), false);
+
+    const cycles = Number(process.env.R3_LIVE_STRESS ?? 6);
+    for (let i = 0; i < cycles; i++) {
+      await writeFile(rain, i % 2 ? alteredRain : rainSource);
+      revision = await next(revision);
+    }
+    assert.ok(await page.evaluate(`(() => {
+      const { geometries, textures } = ${app}.world.engine.renderer.info.memory;
+      return geometries <= __steady.geometries + 2 && textures <= __steady.textures + 2;
+    })()`), `GPU resource counts grew after ${cycles} scene swaps`);
     assert.equal(r2Process(), pid);
     assert.equal(await page.evaluate(`(async () => {
       const { world, sock, model, info, nav } = ${app}, b = __liveBefore;
@@ -116,7 +153,7 @@ try {
         && flag.seek === b.seek && flag.text.includes('r3_live_fixture');
     })()`), true);
     assert.deepEqual(errors, []);
-    console.log('Live facade shader and texture swaps preserved WebXR, the renderer and radare2 through failures and compiler restart.');
+    console.log(`Facade, scenery and prop edits preserved WebXR and radare2. Resource counts settled after ${cycles} swaps.`);
   } catch (error) {
     console.error(log);
     console.error(await page.evaluate(`${app}?.live?.diagnostic`));

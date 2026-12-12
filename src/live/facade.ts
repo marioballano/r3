@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DEFAULT_FACADE, type City } from '../scene/city';
 import type { Engine } from '../scene/engine';
 import type { FacadeRecipe, PreparedWorld } from './recipe';
+import { equalShaders, readShaders } from './shader-recipe';
 
 interface FacadeTexture {
   key: string;
@@ -12,17 +13,11 @@ interface FacadeTexture {
 function recipe(value: unknown): FacadeRecipe {
   if (value === null) return DEFAULT_FACADE.shaders;
   if (!value || typeof value !== 'object') throw new Error('Expected a facade description');
-  const { vertexShader, fragmentShader, texture } = value as Partial<FacadeRecipe>;
-  for (const shader of [vertexShader, fragmentShader]) {
-    if (typeof shader !== 'string' || !shader.length || shader.length > 256_000) throw new Error('Invalid facade shader source');
-    for (const [, chunk] of shader.matchAll(/^\s*#include +<([\w./]+)>/gm)) {
-      if (!Object.hasOwn(THREE.ShaderChunk, chunk)) throw new Error(`Unknown shader include <${chunk}>`);
-    }
-  }
+  const { texture } = value as Partial<FacadeRecipe>;
   if (texture !== undefined && (typeof texture !== 'string' || new URL(texture).origin !== location.origin)) {
     throw new Error('The facade texture must use a local asset');
   }
-  return { vertexShader: vertexShader!, fragmentShader: fragmentShader!, texture };
+  return { ...readShaders(value), texture };
 }
 
 async function loadTexture(url: string, key: string, signal: AbortSignal): Promise<FacadeTexture> {
@@ -59,7 +54,7 @@ export class LiveFacade {
     const previous = this.texture;
     const next = url && key ? key === previous?.key ? previous : await loadTexture(url, key, signal) : null;
     const appearance = { shaders, texture: next?.texture ?? null };
-    const changed = shaders.vertexShader !== this.appearance.shaders.vertexShader || shaders.fragmentShader !== this.appearance.shaders.fragmentShader;
+    const changed = !equalShaders(shaders, this.appearance.shaders);
     const staged = new Map<City, THREE.ShaderMaterial>();
     const discard = () => {
       for (const material of staged.values()) material.dispose();

@@ -34,8 +34,19 @@ async function compile(): Promise<CompiledWorld> {
       const source = entries.get(id.slice(prefix.length));
       if (!id.startsWith(prefix) || !source) return;
       return `import build from ${JSON.stringify(source)};
+        function transfers(value, seen = new Set(), buffers = new Set()) {
+          if (!value || typeof value !== 'object' || seen.has(value)) return buffers;
+          seen.add(value);
+          const buffer = ArrayBuffer.isView(value) ? value.buffer : value;
+          if (buffer instanceof ArrayBuffer) buffers.add(buffer);
+          else if (!ArrayBuffer.isView(value)) for (const child of Object.values(value)) transfers(child, seen, buffers);
+          return buffers;
+        }
         self.onmessage = async ({ data }) => {
-          try { self.postMessage({ value: await build(data) }); }
+          try {
+            const value = await build(data);
+            self.postMessage({ value }, [...transfers(value)]);
+          }
           catch (error) { self.postMessage({ error: String(error) }); }
         };`;
     },

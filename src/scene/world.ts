@@ -1,12 +1,11 @@
 import * as THREE from 'three';
 import { LiveFacade } from '../live/facade';
+import { LiveScenery } from '../live/scenery';
+import { LiveProps } from '../live/props';
 import type { PreparedWorld } from '../live/recipe';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import gsap from 'gsap';
-import { Engine } from './engine';
-import { createSky } from './sky';
-import { createGround } from './ground';
-import { createHexRain, createMotes } from './particles';
+import type { Engine } from './engine';
 import { CELL, WALK_CELL, City, type Tower } from './city';
 import { CityArcs, NO_REFLECT_LAYER } from './callgraph';
 import { EntropyHalo, HALO_GAP } from './entropy';
@@ -117,8 +116,10 @@ export class World {
   private enteredDistrict?: number;
   private cityNames: LabelField | null = null;
   private cityMarkers: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[] = [];
-  private ground: ReturnType<typeof createGround>;
-  private sky: ReturnType<typeof createSky>;
+  private scenery: LiveScenery;
+  private props: LiveProps;
+  private get ground() { return this.scenery.ground; }
+  private get sky() { return this.scenery.sky; }
   private tunnel: THREE.Mesh;
   private raycaster = new THREE.Raycaster();
   private screenCenter = new THREE.Vector2();
@@ -165,8 +166,9 @@ export class World {
   private fogOn = true;
   private lastXrSelect: { pick: Pick | null; t: number } = { pick: null, t: 0 };
 
-  constructor(canvas: HTMLCanvasElement) {
-    const engine = (this.engine = new Engine(canvas));
+  constructor(engine: Engine) {
+    this.engine = engine;
+    const canvas = engine.renderer.domElement;
     this.facadeStyle = new LiveFacade(engine, () => [...(this.city ? [this.city] : []), ...this.nearbyCities.map(({ city }) => city)]);
     engine.renderer.localClippingEnabled = true;
     engine.camera.layers.enable(NO_REFLECT_LAYER);
@@ -177,12 +179,8 @@ export class World {
     this.rig.walkHeading = (eye, direction) => this.passage?.route?.heading(eye, direction);
     this.rig.corridorSpeed = () => this.passage?.route?.speedScale;
     const scene = engine.scene;
-    this.sky = createSky();
-    scene.add(this.sky.mesh);
-    this.ground = createGround(engine);
-    scene.add(this.ground.mesh);
-    scene.add(createMotes().points);
-    this.cityGroup.add(createHexRain().mesh);
+    this.scenery = new LiveScenery(engine, this.cityGroup);
+    this.props = new LiveProps(scene, this.cityGroup);
     scene.add(this.cityGroup);
 
     // warp tunnel, parented to the camera
@@ -223,6 +221,7 @@ export class World {
     this.city!.rise();
 
     engine.add((dt, t) => {
+      this.ground.update(dt, t);
       globals.uTime.value = t;
       this.sky.update(engine.camera);
       this.streetSightline?.aim(engine.camera.position);
@@ -710,9 +709,24 @@ export class World {
   }
 
   async prepareLive(entries: ReadonlyMap<string, unknown>, signal: AbortSignal): Promise<PreparedWorld> {
-    for (const id of entries.keys()) if (id !== 'facade') throw new Error(`Unknown world entry: ${id}`);
-    if (entries.has('facade')) return this.facadeStyle.prepare(entries.get('facade'), signal);
-    return { commit() {}, discard() {} };
+    const staged: PreparedWorld[] = [];
+    const props = new Map<string, unknown>();
+    const discard = () => { for (const change of staged) change.discard(); };
+    try {
+      for (const [id, value] of entries) {
+        signal.throwIfAborted();
+        if (id === 'facade') staged.push(await this.facadeStyle.prepare(value, signal));
+        else if (['sky', 'ground', 'motes', 'rain'].includes(id)) {
+          const change = await this.scenery.prepare(id, value, signal);
+          if (change) staged.push(change);
+        } else props.set(id, value);
+      }
+      if (props.size) staged.push(this.props.prepare(props, signal));
+    } catch (error) {
+      discard();
+      throw error;
+    }
+    return { commit() { for (const change of staged) change.commit(); }, discard };
   }
 
   loadModel(model: Model, animate = true, keepWalking = false) {

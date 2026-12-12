@@ -10,6 +10,7 @@ import './ui/styles.css';
 
 import * as THREE from 'three';
 import { World, type Pick, type RoomMotion } from './scene/world';
+import { Engine } from './scene/engine';
 import type { Tower } from './scene/city';
 import { BlockRoom, InteriorPlan, type RoomArrival, type RoomExit } from './scene/interior';
 import { functionStrings } from './scene/entryvista';
@@ -118,7 +119,7 @@ class App {
   private roomTrail: ({ fi: number; addr: number } & RoomArrival)[] = [];
 
   constructor() {
-    this.world = new World(document.getElementById('gl') as HTMLCanvasElement);
+    this.world = new World(new Engine(document.getElementById('gl') as HTMLCanvasElement));
     if (import.meta.env.MODE === 'live') {
       const notice = h('output', { class: 'live-notice', role: 'status' });
       notice.hidden = true;
