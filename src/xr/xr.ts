@@ -48,6 +48,8 @@ export interface XRAppHooks extends WristApp {
 interface Hand {
   ctl: THREE.Group;
   grip: THREE.Group;
+  tracked: THREE.XRHandSpace;
+  mount: THREE.Group;
   source: XRInputSource | null;
   laser: THREE.Mesh;
   dot: THREE.Mesh;
@@ -190,26 +192,29 @@ export class XRMode {
     for (let i = 0; i < 2; i++) {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
-      const hand: Hand = { ctl, grip, source: null, laser: laserMesh(), dot: dotMesh(), pressed: [], snapArmed: true, flickArmed: true };
+      const tracked = this.renderer.xr.getHand(i);
+      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), pressed: [], snapArmed: true, flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
       hand.laser.name = `xr-laser-${i}`;
-      rig.add(ctl, grip, hand.dot, hand.laser);
+      rig.add(ctl, grip, tracked, hand.dot, hand.laser);
       ctl.addEventListener('connected', (e) => {
         const src = (e as unknown as { data: XRInputSource }).data;
         hand.source = src;
+        hand.mount = src.hand ? tracked : grip;
         hand.laser.visible = src.targetRayMode === 'tracked-pointer';
-        if (src.handedness === 'left' && src.gamepad) this.os.mount(grip, false); // until the glove has loaded
-        if (src.gamepad && (src.handedness === 'left' || src.handedness === 'right')) this.gloves.attach(grip, src.handedness);
-        if (src.handedness === 'right') this.active = i;
+        if (src.handedness === 'left' && src.gamepad && !src.hand) this.os.mount(grip, false);
+        if (src.handedness === 'left' || src.handedness === 'right') this.gloves.attach(hand.mount, src.handedness);
+        if (src.handedness === 'right' || !this.hands[this.active]?.source) this.active = i;
       });
       ctl.addEventListener('disconnected', () => {
         if (hand.source?.handedness === 'left') this.os.setKeypad(null);
         hand.source = null;
         hand.laser.visible = false;
         hand.dot.visible = false;
-        this.gloves.detach(grip);
-        grip.clear();
+        this.gloves.detach(hand.mount);
+        hand.pressed.length = 0;
+        if (i === this.active) this.active = this.hands.findIndex(candidate => candidate.source !== null);
       });
       ctl.addEventListener('select', () => this.onSelect(i));
       this.hands.push(hand);
@@ -479,10 +484,14 @@ export class XRMode {
     }
     this.vig += ((this.follow || this.world.transitioning ? 1 : this.vel.length() > 0.5 * SPEED[this.scaleMode] * this.S ? 0.6 : 0) - this.vig) * Math.min(1, dt * 6);
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
-    this.hands.forEach((h, i) => this.gloves.update(dt, h.grip, h.source?.gamepad, i === this.active && !!h.source && !!this.world.hovered));
+    this.hands.forEach((h, i) => {
+      const hover = i === this.active && !!h.source && !!this.world.hovered;
+      if (h.source?.hand) this.gloves.track(dt, h.tracked, hover);
+      else if (h.source) this.gloves.update(dt, h.mount, h.source.gamepad, hover);
+    });
     // WristOS: glance, pokes with the right index fingertip, screen refresh
     const right = this.hands.find((h) => h.source?.handedness === 'right');
-    const tip = right && this.gloves.jointWorld(right.grip, 'index-finger-tip', TIP) ? TIP : null;
+    const tip = right && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) ? TIP : null;
     this.os.update(dt, this.headWorld(), tip);
     this.clippy.update(dt, this.engine.time, this.headLocal, this.headLocalQ, this.headWorld(), this.app.clippy());
     this.updatePointers();
@@ -762,7 +771,7 @@ export class XRMode {
       ray.direction.set(0, 0, -1).transformDirection(this.hands[i].ctl.matrixWorld);
     }
     this.pulse(i, 0.4, 25);
-    this.gloves.select(this.hands[i].grip);
+    this.gloves.select(this.hands[i].mount);
     this.world.xrSelect();
   }
 
@@ -784,7 +793,7 @@ export class XRMode {
       mat.color.set(on && (pick || this.os.hovering || this.clippy.hovering) ? 0xff2bd6 : 0x00f0ff);
       // from the knuckle lens (or the controller) to the hit, or 6 m along the aim ray
       const start = new THREE.Vector3();
-      if (!this.gloves.emitter(h.grip, start)) start.setFromMatrixPosition(h.ctl.matrixWorld);
+      if (!this.gloves.emitter(h.mount, start)) start.setFromMatrixPosition(h.ctl.matrixWorld);
       const end = on && hit ? hit.clone() : start.clone().addScaledVector(new THREE.Vector3(0, 0, -1).transformDirection(h.ctl.matrixWorld), 6 * this.S);
       this.rig.worldToLocal(start);
       this.rig.worldToLocal(end);

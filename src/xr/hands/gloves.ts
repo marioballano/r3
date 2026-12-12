@@ -6,6 +6,7 @@ import leftUrl from './glove-left.glb?url';
 import rightUrl from './glove-right.glb?url';
 import poseData from './handPoses.json';
 import { isJointName, rigidSkin } from './rigidSkin';
+import type { XRHandSpace } from 'three';
 
 /**
  * Data gloves for the controllers: a late-80s VPL-style glove (perforated back shell, segmented
@@ -165,6 +166,7 @@ class Glove {
   private readonly levels: Float32Array;
   private readonly boneIndex = new Map<string, number>();
   readonly glow: THREE.MeshBasicMaterial;
+  private readonly skeleton: THREE.Skeleton;
 
   constructor(
     readonly root: THREE.Object3D,
@@ -179,6 +181,7 @@ class Glove {
     const skinned = mesh as THREE.SkinnedMesh | null;
     if (!skinned) throw new Error('glove: no skinned mesh');
     skinned.frustumCulled = false;
+    this.skeleton = skinned.skeleton;
     skinned.skeleton.bones.forEach((b, i) => this.boneIndex.set(b.name, i));
     this.levels = new Float32Array(skinned.skeleton.bones.length).fill(0.6);
     this.glow = glowMaterial(this.levels);
@@ -202,6 +205,7 @@ class Glove {
   }
 
   update(dt: number, gp: Gamepad | null | undefined, hover: boolean): void {
+    this.root.visible = true;
     const b = gp?.buttons ?? [];
     const k = damp(18, dt);
     const trig = b[0]?.value ?? 0;
@@ -233,7 +237,24 @@ class Glove {
       if (bone) m.decompose(bone.position, bone.quaternion, tmpP);
     }
 
-    // glow: per finger with its curl, plus the select pulse running out from the wrist
+    this.light(dt, hover);
+  }
+
+  track(dt: number, hand: XRHandSpace, hover: boolean) {
+    this.root.visible = hand.visible;
+    if (!this.root.visible) return;
+    for (const [name, bone] of this.bones) {
+      const joint = hand.joints[name as XRHandJoint];
+      if (!joint?.visible) { this.root.visible = false; return; }
+      bone.position.copy(joint.position);
+      bone.quaternion.copy(joint.quaternion);
+    }
+    this.light(dt, hover, hand);
+  }
+
+  private light(dt: number, hover: boolean, tracked?: XRHandSpace) {
+    if (tracked) this.hover += ((hover ? 1 : 0) - this.hover) * damp(hover ? 22 : 10, dt);
+    // Glow follows each finger's curl and pulses out from the wrist on select.
     if (this.pulseT >= 0) {
       this.pulseT += dt;
       if (this.pulseT > 0.7) this.pulseT = -1;
@@ -245,7 +266,12 @@ class Glove {
     };
     set('wrist', 0.62 + 0.2 * this.hover + wave(0));
     for (const [finger, chain] of CHAINS) {
-      const curl = finger === 'index' ? this.trigger : finger === 'thumb' ? this.thumbTouch * 0.5 : this.squeeze;
+      let curl = finger === 'index' ? this.trigger : finger === 'thumb' ? this.thumbTouch * 0.5 : this.squeeze;
+      if (tracked) {
+        const base = tracked.joints[chain[0] as XRHandJoint];
+        const tip = tracked.joints[chain.at(-1)! as XRHandJoint];
+        if (base && tip) curl = Math.min(1, base.quaternion.angleTo(tip.quaternion) / 2.4);
+      }
       const base = 0.5 + 0.5 * curl + 0.15 * this.hover;
       chain.forEach((j, d) => set(j, base + wave(d + 1)));
     }
@@ -262,6 +288,7 @@ class Glove {
 
   dispose(): void {
     this.glow.dispose();
+    this.skeleton.dispose();
   }
 }
 
@@ -334,6 +361,10 @@ export class Gloves {
     this.gloves.get(grip)?.update(dt, gp, hover);
   }
 
+  track(dt: number, hand: XRHandSpace, hover: boolean) {
+    this.gloves.get(hand)?.track(dt, hand, hover);
+  }
+
   select(grip: THREE.Object3D): void {
     this.gloves.get(grip)?.select();
   }
@@ -350,7 +381,8 @@ export class Gloves {
 
   /** World position of a joint (e.g. 'index-finger-tip') of the glove on this grip, if shown. */
   jointWorld(grip: THREE.Object3D, name: string, out: THREE.Vector3): boolean {
-    const j = this.gloves.get(grip)?.root.getObjectByName(name);
+    const root = this.gloves.get(grip)?.root;
+    const j = grip.visible && root?.visible && root.getObjectByName(name);
     if (!j) return false;
     j.updateWorldMatrix(true, false);
     out.setFromMatrixPosition(j.matrixWorld);
