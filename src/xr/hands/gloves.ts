@@ -5,7 +5,7 @@ import { PALETTE } from '../../shaders/common';
 import leftUrl from './glove-left.glb?url';
 import rightUrl from './glove-right.glb?url';
 import poseData from './handPoses.json';
-import { isJointName, rigidSkin } from './rigidSkin';
+import { FOREARM, isJointName, rigidSkin } from './rigidSkin';
 import type { XRHandSpace } from 'three';
 
 /**
@@ -149,6 +149,19 @@ const tmpL = new THREE.Matrix4();
 const tmpP = new THREE.Vector3();
 const tmpQ = new THREE.Quaternion();
 const ONE = new THREE.Vector3(1, 1, 1);
+const BACK = new THREE.Vector3(0, 0, 1);
+const mountInverse = new THREE.Matrix4();
+const shoulder = new THREE.Vector3();
+const along = new THREE.Vector3();
+const bend = new THREE.Vector3();
+const wristLocal = new THREE.Vector3();
+const elbow = new THREE.Vector3();
+const wristAxis = new THREE.Vector3();
+const armAxis = new THREE.Vector3();
+const headRight = new THREE.Vector3();
+const headBack = new THREE.Vector3();
+const armTurn = new THREE.Quaternion();
+const CUFF = 0.027;
 
 class Glove {
   private readonly bones = new Map<string, THREE.Object3D>();
@@ -167,10 +180,12 @@ class Glove {
   private readonly boneIndex = new Map<string, number>();
   readonly glow: THREE.MeshBasicMaterial;
   private readonly skeleton: THREE.Skeleton;
+  private readonly forearm: THREE.Object3D;
+  private hasArmPose = false;
 
   constructor(
     readonly root: THREE.Object3D,
-    side: Side,
+    private side: Side,
   ) {
     this.poses = POSES[side];
     let mesh: THREE.SkinnedMesh | null = null;
@@ -182,6 +197,7 @@ class Glove {
     if (!skinned) throw new Error('glove: no skinned mesh');
     skinned.frustumCulled = false;
     this.skeleton = skinned.skeleton;
+    this.forearm = root.getObjectByName(FOREARM)!;
     skinned.skeleton.bones.forEach((b, i) => this.boneIndex.set(b.name, i));
     this.levels = new Float32Array(skinned.skeleton.bones.length).fill(0.6);
     this.glow = glowMaterial(this.levels);
@@ -278,6 +294,38 @@ class Glove {
     this.glow.color.copy(PALETTE.cyan).lerp(PALETTE.magenta, this.hover);
   }
 
+  /** Position the sleeve from the wrist toward an estimated elbow in WebXR reference space. */
+  aimForearm(dt: number, mount: THREE.Object3D, head: THREE.Vector3, rotation: THREE.Quaternion) {
+    if (!this.root.visible || !mount.visible) { this.hasArmPose = false; return; }
+    const wrist = this.bones.get('wrist')!;
+    const side = this.side === 'left' ? -1 : 1;
+    wristLocal.copy(wrist.position).applyMatrix4(mount.matrix);
+    headRight.set(1, 0, 0).applyQuaternion(rotation).setY(0).normalize();
+    headBack.set(-headRight.z, 0, headRight.x);
+    shoulder.copy(head).addScaledVector(headRight, side * 0.19).addScaledVector(headBack, 0.065);
+    shoulder.y -= 0.24;
+    along.subVectors(wristLocal, shoulder);
+    const distance = along.length();
+    if (distance < 0.01) return;
+    along.multiplyScalar(1 / distance);
+    const reach = Math.min(0.549, distance);
+    const shoulderToBend = (reach * reach + 0.29 ** 2 - 0.26 ** 2) / (2 * reach);
+    bend.set(0, -1, 0).addScaledVector(headRight, side * 0.45);
+    bend.addScaledVector(along, -bend.dot(along)).normalize();
+    elbow.copy(shoulder).addScaledVector(along, shoulderToBend)
+      .addScaledVector(bend, Math.sqrt(Math.max(0, 0.29 ** 2 - shoulderToBend ** 2)));
+    mountInverse.copy(mount.matrix).invert();
+    armAxis.copy(elbow).applyMatrix4(mountInverse).sub(wrist.position).normalize();
+    if (armAxis.lengthSq() < 1e-6) return;
+    wristAxis.copy(BACK).applyQuaternion(wrist.quaternion);
+    armTurn.setFromUnitVectors(wristAxis, armAxis).multiply(wrist.quaternion);
+    if (this.hasArmPose) this.forearm.quaternion.slerp(armTurn, damp(24, dt));
+    else this.forearm.quaternion.copy(armTurn);
+    this.hasArmPose = true;
+    armAxis.copy(BACK).applyQuaternion(this.forearm.quaternion);
+    this.forearm.position.copy(wrist.position).addScaledVector(wristAxis, CUFF).addScaledVector(armAxis, -CUFF);
+  }
+
   select(): void {
     this.pulseT = 0;
   }
@@ -363,6 +411,10 @@ export class Gloves {
 
   track(dt: number, hand: XRHandSpace, hover: boolean) {
     this.gloves.get(hand)?.track(dt, hand, hover);
+  }
+
+  aimForearm(dt: number, mount: THREE.Object3D, head: THREE.Vector3, rotation: THREE.Quaternion) {
+    this.gloves.get(mount)?.aimForearm(dt, mount, head, rotation);
   }
 
   select(grip: THREE.Object3D): void {

@@ -488,6 +488,7 @@ export class XRMode {
       const hover = i === this.active && !!h.source && !!this.world.hovered;
       if (h.source?.hand) this.gloves.track(dt, h.tracked, hover);
       else if (h.source) this.gloves.update(dt, h.mount, h.source.gamepad, hover);
+      this.gloves.aimForearm(dt, h.mount, this.headLocal, this.headLocalQ);
     });
     // WristOS: glance, pokes with the right index fingertip, screen refresh
     const right = this.hands.find((h) => h.source?.handedness === 'right');

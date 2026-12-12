@@ -12,6 +12,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
  */
 
 export const MARKERS = ['laser-emitter', 'wrist-screen'] as const;
+export const FOREARM = 'forearm';
 
 export function isJointName(n: string): boolean {
   return n === 'wrist' || n.includes('finger') || n.startsWith('thumb');
@@ -65,12 +66,21 @@ export function rigidSkin(src: THREE.Object3D): THREE.Group {
   const bones: THREE.Bone[] = [];
   const inverses: THREE.Matrix4[] = [];
   const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const sleeveIndex = joints.length;
+  const forearm = new THREE.Bone();
+  forearm.name = FOREARM;
+  const armRest = new THREE.Matrix4();
   const tmp = new THREE.Matrix4();
   joints.forEach((j, index) => {
     const rest = new THREE.Matrix4().multiplyMatrices(rootInv, j.matrixWorld);
     const bone = new THREE.Bone();
     bone.name = j.name;
     rest.decompose(bone.position, bone.quaternion, bone.scale);
+    if (j.name === 'wrist') {
+      armRest.copy(rest);
+      forearm.position.copy(bone.position);
+      forearm.quaternion.copy(bone.quaternion);
+    }
     bones.push(bone);
     inverses.push(rest.clone().invert());
     const jointInv = j.matrixWorld.clone().invert();
@@ -80,7 +90,7 @@ export function rigidSkin(src: THREE.Object3D): THREE.Group {
       if (mesh.isMesh) {
         const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
         const list = byMaterial.get(mat) ?? [];
-        list.push(partGeometry(mesh, tmp.multiplyMatrices(rootInv, mesh.matrixWorld), index));
+        list.push(partGeometry(mesh, tmp.multiplyMatrices(rootInv, mesh.matrixWorld), mat.name === 'glove_sleeve' ? sleeveIndex : index));
         byMaterial.set(mat, list);
       } else if ((MARKERS as readonly string[]).includes(o.name)) {
         const e = new THREE.Object3D();
@@ -90,6 +100,8 @@ export function rigidSkin(src: THREE.Object3D): THREE.Group {
       }
     });
   });
+  bones.push(forearm);
+  inverses.push(armRest.invert());
   out.add(...bones);
   const materials = [...byMaterial.keys()];
   const perMaterial = materials.map((m) => mergeGeometries(byMaterial.get(m)!, false));
