@@ -58,9 +58,15 @@ try {
   const before = await page.evaluate<{ cam: number[]; target: number[] }>(frame);
   await page.mouse.move(640, 360);
   await page.keyboard.down('w');
-  await page.waitForTimeout(400);
-  await page.keyboard.up('w');
-  await page.waitForTimeout(600);
+  try {
+    const start = await page.evaluate<number>(`${world}.engine.time`);
+    // Measure rendered simulation time so software rendering gets the same movement input.
+    await waitFor(`${world}.engine.time >= ${start + 0.4}`);
+  } finally {
+    await page.keyboard.up('w');
+  }
+  const released = await page.evaluate<number>(`${world}.engine.time`);
+  await waitFor(`${world}.engine.time >= ${released + 0.2}`);
   const after = await page.evaluate<{ cam: number[]; target: number[] }>(frame);
   const moved = after.cam.map((v, i) => v - before.cam[i]);
   const shifted = after.target.map((v, i) => v - before.target[i]);
