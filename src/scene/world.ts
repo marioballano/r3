@@ -36,6 +36,7 @@ export type RoomMotion = 'door' | 'lift' | 'slide' | 'quick' | 'warp';
 
 const HEX_APOTHEM = Math.sqrt(3) / 2;
 const STREET_START_DISTANCE = 3.4;
+const XR_HELD_AIM = Math.cos(THREE.MathUtils.degToRad(3));
 
 type CityDistrict = { fd: number; path: string; center: THREE.Vector3; apothem: number };
 
@@ -67,6 +68,17 @@ export type Pick =
   | { kind: 'node'; fi: number; index: number }
   | { kind: 'op'; addr: number }
   | { kind: 'ring'; site: number; caller: number; callee: number };
+
+function samePick(a: Pick, b: Pick | null) {
+  if (!b) return false;
+  switch (a.kind) {
+    case 'tower': return b.kind === 'tower' && a.tower === b.tower;
+    case 'node': return b.kind === 'node' && a.index === b.index && a.fi === b.fi;
+    case 'op': return b.kind === 'op' && a.addr === b.addr;
+    case 'sat': return b.kind === 'sat' && a.name === b.name && a.fi === b.fi;
+    case 'ring': return b.kind === 'ring' && a.caller === b.caller && a.callee === b.callee && a.site === b.site;
+  }
+}
 
 export type LookState = 'captured' | 'click' | 'none';
 
@@ -175,7 +187,8 @@ export class World {
   lod: { camera: THREE.PerspectiveCamera; viewH: number } | null = null;
   private fogRadius = 160;
   private fogOn = true;
-  private lastXrSelect: { pick: Pick | null; t: number; hand?: number } = { pick: null, t: 0 };
+  private lastXrSelect: { pick: Pick; t: number; hand: number; view: View } | null = null;
+  private readonly lastXrDirection = new THREE.Vector3();
 
   constructor(engine: Engine) {
     this.engine = engine;
@@ -255,7 +268,6 @@ export class World {
         else this.room?.update(t, engine.camera.position, aimed);
         this.ev.walkHint?.(this.view === 'city' ? this.nearEntrance() : null, aimed);
       }
-      if (this.xrRay) this.pointerDirty = true; // the controller moves every frame
       const look: LookState = this.rig.mode !== 'orbit' && this.rig.locked ? 'captured' : this.rig.needsClick ? 'click' : 'none';
       if (look !== this.lookState) {
         this.lookState = look;
@@ -918,6 +930,7 @@ export class World {
     }
     this.doorway = null;
     this.model = model;
+    this.clearXrSelection();
     this.placeholder = false;
     this.hovered = null;
     this.hoverKey = '';
@@ -1236,8 +1249,10 @@ export class World {
   private pickNow(): Pick | null {
     this.hitPoint = null;
     if (this.view === 'interior' || this.rig.mode === 'walk') return null;
-    if (this.xrRay && this.xrPickOff) return null;
-    if (this.xrRay) this.raycaster.ray.copy(this.xrRay);
+    if (this.engine.presenting) {
+      if (!this.xrRay || this.xrPickOff) return null;
+      this.raycaster.ray.copy(this.xrRay);
+    }
     else if (this.pointer.x > 2) return null;
     else this.raycaster.setFromCamera(this.pointer, this.engine.camera);
     const ray = this.raycaster;
@@ -1306,23 +1321,37 @@ export class World {
     return { point: ray.at(distance, new THREE.Vector3()), use: () => this.ev.enterTower?.(tower, true) };
   }
 
-  /** XR trigger or pinch. A quick second press opens the first target's detail. */
-  xrSelect(hand?: number) {
-    if (this.transitioning || this.placeholder) return;
+  setXrPointer(ray: THREE.Ray | null, onUI = false) {
+    this.xrRay = ray;
+    this.xrPickOff = onUI;
+    this.pointerDirty = true;
+    if (!ray) this.clearXrSelection();
+  }
+
+  clearXrSelection() {
+    this.lastXrSelect = null;
+  }
+
+  /** XR trigger or pinch. Point twice at a target to open its detail. */
+  xrSelect(hand: number, pointing: THREE.Vector3) {
+    if (!this.xrRay || this.xrPickOff || this.transitioning || this.placeholder) return this.clearXrSelection();
     if (this.rig.mode === 'walk') {
-      this.lastXrSelect = { pick: null, t: 0 };
-      if (this.xrRay && !this.xrPickOff) this.xrDoor(this.xrRay)?.use();
+      this.clearXrSelection();
+      this.xrDoor(this.xrRay)?.use();
       return;
     }
     const now = performance.now();
     const last = this.lastXrSelect;
-    if (hand === last.hand && now - last.t < 450) {
-      this.lastXrSelect = { pick: null, t: 0 };
-      this.ev.dbl?.(last.pick ?? this.pickNow());
+    const pick = this.pickNow();
+    // The first press may start a flight. A held pointing direction preserves the target during that motion.
+    const heldAim = !pick && this.rig.flying && this.lastXrDirection.dot(pointing) >= XR_HELD_AIM;
+    if (last && last.view === this.view && hand === last.hand && now - last.t < 450 && (samePick(last.pick, pick) || heldAim)) {
+      this.clearXrSelection();
+      this.ev.dbl?.(last.pick);
       return;
     }
-    const pick = this.pickNow();
-    this.lastXrSelect = { pick, t: now, hand };
+    this.lastXrSelect = pick ? { pick, t: now, hand, view: this.view } : null;
+    if (pick) this.lastXrDirection.copy(pointing);
     this.ev.click?.(pick);
   }
 

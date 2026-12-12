@@ -234,6 +234,7 @@ export class XRMode {
         hand.aiming = false;
         hand.pinchUntilFrame = 0;
         hand.touch.clear();
+        this.world.clearXrSelection();
         hand.swimPinch = false;
         this.swim.reset();
         this.gloves.detach(hand.mount);
@@ -356,7 +357,7 @@ export class XRMode {
     }
     const live = this.app.live?.();
     if (live) live.source.editing = false;
-    world.xrRay = null;
+    world.setXrPointer(null);
     world.lod = null;
     world.setPassthrough(false);
     world.setFogOn(true);
@@ -881,12 +882,11 @@ export class XRMode {
 
   private routePointer(hand: Hand | undefined) {
     const ray = hand?.aiming ? hand.aim : null;
-    this.world.xrRay = ray;
     const onWrist = this.os.ray(ray);
     const onClippy = this.clippy.ray(onWrist ? null : ray);
     if (onClippy && onClippy !== this.clippyHover) this.pulse(this.active, 0.1, 10);
     this.clippyHover = onClippy;
-    this.world.xrPickOff = onWrist || !!onClippy;
+    this.world.setXrPointer(ray, onWrist || !!onClippy);
   }
 
   private cycleScale() {
@@ -904,11 +904,18 @@ export class XRMode {
     if (!hand.aiming) return;
     this.active = i;
     this.routePointer(hand);
-    if (this.os.click(!!hand.source.hand && hand.source.handedness === 'right')) return this.pulse(i, 0.25, 15);
-    if (this.clippy.click(this.app.clippy())) return this.pulse(i, 0.3, 20);
+    if (this.os.click(!!hand.source.hand && hand.source.handedness === 'right')) {
+      this.world.clearXrSelection();
+      return this.pulse(i, 0.25, 15);
+    }
+    if (this.clippy.click(this.app.clippy())) {
+      this.world.clearXrSelection();
+      return this.pulse(i, 0.3, 20);
+    }
     this.pulse(i, 0.4, 25);
     this.gloves.select(hand.mount);
-    this.world.xrSelect(i);
+    const pointing = hand.aim.direction.clone().applyQuaternion(this.rig.quaternion.clone().invert());
+    this.world.xrSelect(i, pointing);
   }
 
   private pulse(i: number, v: number, ms: number) {
