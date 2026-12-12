@@ -130,7 +130,7 @@ class App {
       this.live = new LiveWorld(this.world.engine, (entries, signal) => this.world.prepareLive(entries, signal), text => {
         notice.hidden = !text;
         notice.textContent = text;
-      });
+      }, () => this.model);
     }
     this.world.engine.controls.autoRotate = true;
     this.world.engine.controls.autoRotateSpeed = 0.35;
@@ -434,6 +434,7 @@ class App {
     this.model = new Model(this.info, m);
     this.world.engine.controls.autoRotate = false;
     this.world.loadModel(this.model, animate, keepWalking);
+    this.live?.refreshAnalysis();
     this.minimap.rebuild();
     audio.setMood('city');
     this.hud.setStats({ functions: m.functions.filter((f) => !f.imp).length, 'call sites': m.calls.length, 'string refs': m.strRefs.length });

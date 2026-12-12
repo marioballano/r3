@@ -10,7 +10,7 @@ import { nodeShaders } from '../world/constellation.world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import gsap from 'gsap';
 import type { Engine } from './engine';
-import { CELL, WALK_CELL, City, DEFAULT_CITY, type Tower } from './city';
+import { CELL, WALK_CELL, City, DEFAULT_CITY, sameCityLayout, type Tower } from './city';
 import { CityArcs, NO_REFLECT_LAYER } from './callgraph';
 import { EntropyHalo, HALO_GAP } from './entropy';
 import { ImportRing, IMPORT_GAP, StringCloud } from './satellites';
@@ -232,6 +232,8 @@ export class World {
 
     engine.add((dt, t) => {
       this.ground.update(dt, t);
+      const room = this.view === 'interior' ? this.room : null;
+      this.props.placeRoom(room?.block.addr, room?.group.position);
       globals.uTime.value = t;
       this.sky.update(engine.camera);
       this.streetSightline?.aim(engine.camera.position);
@@ -737,8 +739,7 @@ export class World {
         } else if (id === 'control-flow' || id === 'constellation') {
           const change = await this.prepareGraphDesign(id, value, signal);
           if (change) staged.push(change);
-        }
-        else if (['sky', 'ground', 'motes', 'rain'].includes(id)) {
+        } else if (['sky', 'ground', 'motes', 'rain'].includes(id)) {
           const change = await this.scenery.prepare(id, value, signal);
           if (change) staged.push(change);
         } else props.set(id, value);
@@ -751,7 +752,16 @@ export class World {
     return {
       valid: () => staged.every(change => change.valid?.() !== false),
       ready: () => staged.every(change => change.ready?.() !== false),
-      commit() { for (const change of staged) change.commit(); }, discard,
+      commit() {
+        for (const [index, change] of staged.entries()) {
+          try { change.commit(); }
+          catch (error) {
+            for (const remaining of staged.slice(index + 1)) remaining.discard();
+            throw error;
+          }
+        }
+      },
+      discard,
     };
   }
 
@@ -822,10 +832,18 @@ export class World {
       design.width >= 0.5 && design.width <= 3 && design.taper >= 0.25 && design.taper <= 1 &&
       [design.spacing, design.height, design.width, design.taper].every(Number.isFinite)
     )) throw new Error('Invalid city spacing, building dimensions, taper or layout');
+    if (design.towers !== undefined) {
+      const scale = (value: number | undefined) => value === undefined || Number.isFinite(value) && value >= 0.5 && value <= 3;
+      if (!design.towers || typeof design.towers !== 'object' || Array.isArray(design.towers) ||
+        Object.keys(design.towers).length > 20_000 || Object.values(design.towers).some(tower =>
+          !tower || typeof tower !== 'object' || Array.isArray(tower) || !scale(tower.width) || !scale(tower.height))) {
+        throw new Error('Invalid tower scales. Use function names or hexadecimal addresses and scales between 0.5 and 3.');
+      }
+    }
     const { city, arcs, model, sats } = this;
     const neighbors = this.nearbyCities;
     const before = this.cityDesign;
-    const anchorsChanged = design.layout !== before.layout || design.spacing !== before.spacing || design.height !== before.height || design.width !== before.width;
+    const anchorsChanged = !sameCityLayout(design, before);
     if (!anchorsChanged && design.taper === before.taper) return;
     const current = city?.prepareDesign(design);
     const districts = neighbors.map(({ city }) => city.prepareDesign(design));

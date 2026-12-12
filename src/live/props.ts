@@ -10,6 +10,7 @@ interface PropLayer {
   parent: THREE.Object3D;
   count: number;
   vertices: number;
+  block?: number;
   dispose(): void;
 }
 
@@ -46,8 +47,25 @@ function makeGeometry(shape: PropBatch['shape'], vertexBudget: number) {
 
 export class LiveProps {
   private layers = new Map<string, PropLayer>();
+  private room = new THREE.Group();
+  private roomBlock?: number;
 
-  constructor(private engine: Engine, private city: THREE.Group, private textures: LiveTextures) {}
+  constructor(private engine: Engine, private city: THREE.Group, private textures: LiveTextures) {
+    this.room.visible = false;
+    engine.scene.add(this.room);
+  }
+
+  placeRoom(block?: number, position?: THREE.Vector3) {
+    this.room.visible = block !== undefined;
+    if (position) this.room.position.copy(position);
+    if (block === this.roomBlock) return;
+    this.roomBlock = block;
+    for (const layer of this.layers.values()) this.updateVisibility(layer);
+  }
+
+  private updateVisibility(layer: PropLayer) {
+    if (layer.parent === this.room) layer.group.visible = layer.block === undefined || layer.block === this.roomBlock;
+  }
 
   async prepare(entries: ReadonlyMap<string, unknown>, signal: AbortSignal): Promise<PreparedWorld> {
     const staged = new Map<string, PropLayer>();
@@ -76,6 +94,7 @@ export class LiveProps {
           this.layers.delete(id);
           const next = staged.get(id);
           if (!next) continue;
+          this.updateVisibility(next);
           next.parent.add(next.group);
           this.layers.set(id, next);
         }
@@ -85,7 +104,9 @@ export class LiveProps {
 
   private async createLayer(id: string, value: unknown, remainingInstances: number, remainingVertices: number, signal: AbortSignal): Promise<PropLayer> {
     const recipe = value as Partial<PropsRecipe>;
-    if (recipe?.kind !== 'props' || !Array.isArray(recipe.batches) || recipe.batches.length > 32 || (recipe.scope && recipe.scope !== 'city' && recipe.scope !== 'world')) {
+    if (recipe?.kind !== 'props' || !Array.isArray(recipe.batches) || recipe.batches.length > 32 ||
+      (recipe.scope !== undefined && !['city', 'world', 'room'].includes(recipe.scope)) ||
+      (recipe.block !== undefined && (recipe.scope !== 'room' || !Number.isSafeInteger(recipe.block) || recipe.block < 0))) {
       throw new Error(`${id} must return a props description with up to 32 batches`);
     }
     const group = new THREE.Group();
@@ -166,6 +187,7 @@ export class LiveProps {
       dispose();
       throw error;
     }
-    return { group, parent: recipe.scope === 'world' ? this.engine.scene : this.city, count, vertices, dispose };
+    const parent = recipe.scope === 'world' ? this.engine.scene : recipe.scope === 'room' ? this.room : this.city;
+    return { group, parent, count, vertices, block: recipe.block, dispose };
   }
 }

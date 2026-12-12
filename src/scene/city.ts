@@ -15,6 +15,24 @@ export interface FacadeAppearance {
 export const DEFAULT_FACADE: FacadeAppearance = { shaders: facadeShaders, texture: null };
 export const DEFAULT_CITY = defaultCity();
 
+export function sameCityLayout(a: CityRecipe, b: CityRecipe) {
+  if (a.layout !== b.layout || a.spacing !== b.spacing || a.width !== b.width || a.height !== b.height) return false;
+  if (a.towers === b.towers) return true;
+  const entries = Object.entries(a.towers ?? {});
+  return entries.length === Object.keys(b.towers ?? {}).length && entries.every(([key, tower]) => {
+    const other = b.towers && Object.hasOwn(b.towers, key) ? b.towers[key] : undefined;
+    return !!other && tower.width === other.width && tower.height === other.height;
+  });
+}
+
+function towerStyle(fn: Fn, design: CityRecipe) {
+  const towers = design.towers;
+  if (!towers) return;
+  const address = `0x${fn.addr.toString(16)}`;
+  if (Object.hasOwn(towers, address)) return towers[address];
+  if (Object.hasOwn(towers, fn.name)) return towers[fn.name];
+}
+
 function towerGeometry(taper: number) {
   const geometry = new THREE.BoxGeometry(1, 1, 1, 1, taper === 1 ? 1 : 2, 1).translate(0, 0.5, 0);
   if (taper === 1) return geometry;
@@ -321,16 +339,17 @@ export class City {
   }
 
   private static width(fn: Fn, design: CityRecipe) {
-    return Math.max(STREET_ARCH.halfWidth * 2 + 0.2, Math.min(CELL * design.spacing * 0.8, (1.6 + Math.log2(1 + fn.nbbs) * 0.5) * design.width));
+    const scale = towerStyle(fn, design)?.width ?? design.width;
+    return Math.max(STREET_ARCH.halfWidth * 2 + 0.2, Math.min(CELL * design.spacing * 0.8, (1.6 + Math.log2(1 + fn.nbbs) * 0.5) * scale));
   }
 
   private static height(fn: Fn, design: CityRecipe) {
-    return Math.max(STREET_ARCH.height + 0.15, Math.min(150, 2 + Math.sqrt(Math.max(4, fn.size)) * 0.42) * design.height);
+    const scale = towerStyle(fn, design)?.height ?? design.height;
+    return Math.max(STREET_ARCH.height + 0.15, Math.min(150, 2 + Math.sqrt(Math.max(4, fn.size)) * 0.42) * scale);
   }
 
   prepareDesign(design: CityRecipe) {
-    const before = this.design;
-    const reflow = design.layout !== before.layout || design.spacing !== before.spacing || design.width !== before.width || design.height !== before.height;
+    const reflow = !sameCityLayout(design, this.design);
     const cells = design.layout === this.design.layout ? this.cells : City.layout(this.towers.length, design.layout);
     const widths = reflow ? this.towers.map(t => City.width(t.fn, design)) : [];
     const heights = reflow ? this.towers.map(t => City.height(t.fn, design)) : [];

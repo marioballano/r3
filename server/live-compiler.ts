@@ -34,7 +34,7 @@ async function compile(): Promise<CompiledWorld> {
     load(id) {
       const source = entries.get(id.slice(prefix.length));
       if (!id.startsWith(prefix) || !source) return;
-      return `import build from ${JSON.stringify(source)};
+      return `import * as entry from ${JSON.stringify(source)};
         function transfers(value, seen = new Set(), buffers = new Set()) {
           if (!value || typeof value !== 'object' || seen.has(value)) return buffers;
           seen.add(value);
@@ -45,7 +45,11 @@ async function compile(): Promise<CompiledWorld> {
         }
         self.onmessage = async ({ data }) => {
           try {
-            const value = await build(data);
+            if (Reflect.get(entry, 'analysis') === true && data === null) {
+              self.postMessage({ analysis: true });
+              return;
+            }
+            const value = await entry.default(data);
             self.postMessage({ value }, [...transfers(value)]);
           }
           catch (error) { self.postMessage({ error: String(error) }); }

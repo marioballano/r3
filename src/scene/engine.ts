@@ -112,6 +112,7 @@ export class Engine {
   cyber: CyberEffect;
   private updaters = new Set<Updater>();
   private frameStart = new Set<() => void>();
+  private drawCheck?: (error: string | null) => void;
   private clock = new THREE.Clock();
   time = 0;
   private lastInput = performance.now();
@@ -194,6 +195,30 @@ export class Engine {
   beforeFrame(fn: () => void) {
     this.frameStart.add(fn);
     return () => this.frameStart.delete(fn);
+  }
+
+  checkNextDraw(check: (error: string | null) => void) { this.drawCheck = check; }
+
+  private render(dt: number, camera?: THREE.Camera) {
+    if (camera) this.renderer.render(this.scene, camera);
+    else this.composer.render(dt);
+  }
+
+  private draw(dt: number, camera?: THREE.Camera) {
+    const check = this.drawCheck;
+    if (!check) return this.render(dt, camera);
+    this.drawCheck = undefined;
+    const debug = this.renderer.debug;
+    const previous = debug.onShaderError;
+    let error: string | null = null;
+    debug.onShaderError = (gl, program, vertex, fragment) => {
+      error ??= [gl.getShaderInfoLog(vertex), gl.getShaderInfoLog(fragment), gl.getProgramInfoLog(program)]
+        .filter(Boolean).join('\n').trim() || 'The world shader failed on its first draw';
+    };
+    try { this.render(dt, camera); }
+    catch (failure) { error = String(failure); }
+    finally { debug.onShaderError = previous; }
+    check(error);
   }
 
   async validateShaders(scene: THREE.Scene, materials: Iterable<THREE.ShaderMaterial>, signal: AbortSignal) {
@@ -313,12 +338,12 @@ export class Engine {
       if (xr) {
         xr.after(dt);
         // postprocessing can't target the XR framebuffer: render straight to it (tone mapping moves into the materials)
-        this.renderer.render(this.scene, xr.camera);
+        this.draw(dt, xr.camera);
         return;
       }
       if (this.rig) this.rig.update(dt);
       else this.controls.update(dt);
-      this.composer.render(dt);
+      this.draw(dt);
       this.renderDesktopOverlay?.(dt, this.time);
       this.trackPerf(dt);
     });

@@ -330,10 +330,13 @@ scripts/      snap.ts (headless screenshots), wstest.ts (protocol smoke test),
 Save `src/world/facade.world.ts` or replace `src/world/facade.png` to update building surfaces in place.
 Edit `sky.world.ts`, `ground.world.ts`, `motes.world.ts`, or `rain.world.ts` in the same directory to change the environment.
 Edit `city.world.ts` to change the tower layout, spacing, dimensions, and roof shape even from inside a room.
+Use the `towers` field to resize an individual building by function name or hexadecimal address.
 Edit `rooms.world.ts` for room dimensions, corridor profiles, and finishes. Use `control-flow.world.ts`
 and `constellation.world.ts` for the graph materials.
 Add a `<name>.world.ts` file that exports a function returning a `PropsRecipe` to add instanced props. Delete the file to remove them.
 Each batch can use a primitive or custom vertex buffers, an imported texture, and an instanced GLSL material.
+Use `scope: 'room'` for coordinates relative to the occupied room, with an optional `block` address.
+Export `analysis = true` to receive a read-only `WorldAnalysis` snapshot in the world script's default function.
 The build process publishes a revision that the current scene applies without reloading the page or reopening the binary.
 Build errors leave the last working appearance visible. See the [live editing plan](docs/live-world-reload.md) for the architecture and verification targets.
 

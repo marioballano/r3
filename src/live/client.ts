@@ -1,8 +1,10 @@
 import type { Engine } from '../scene/engine';
+import type { Model } from '../model';
 import { LIVE_PROTOCOL, type LiveRevision, type LiveState } from './protocol';
-import type { PreparedWorld } from './recipe';
+import type { PreparedWorld, WorldAnalysis } from './recipe';
 
 const BASE = '/__r3/live';
+const STARTUP: LiveRevision = { id: '', entries: {}, buildMs: 0 };
 
 interface UpdateTiming {
   id: string;
@@ -12,20 +14,29 @@ interface UpdateTiming {
   commitMs: number;
 }
 
-function readEntry(revision: string, file: string, signal: AbortSignal): Promise<unknown> {
+function readEntry(revision: string, file: string, signal: AbortSignal, analysis: () => WorldAnalysis): Promise<{ value: unknown; contextual: boolean }> {
   signal.throwIfAborted();
   const worker = new Worker(`${BASE}/asset/${revision}/${file}`, { type: 'module' });
   return new Promise((resolve, reject) => {
+    let contextual = false;
     function finish(error: unknown, value?: unknown) {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
       worker.terminate();
       if (error) reject(error);
-      else resolve(value);
+      else resolve({ value, contextual });
     }
     function abort() { finish(signal.reason); }
     const timer = setTimeout(() => finish(new Error(`World script timed out: ${file}`)), 10_000);
-    worker.onmessage = ({ data }) => finish(data.error ? new Error(data.error) : null, data.value);
+    worker.onmessage = ({ data }) => {
+      if (data.analysis === true && !contextual) {
+        contextual = true;
+        try { worker.postMessage(analysis()); }
+        catch (error) { finish(error); }
+        return;
+      }
+      finish(data.error ? new Error(data.error) : null, data.value);
+    };
     worker.onerror = event => finish(new Error(event.message || `Could not load ${file}`));
     worker.onmessageerror = () => finish(new Error(`Invalid world script result: ${file}`));
     signal.addEventListener('abort', abort, { once: true });
@@ -43,7 +54,9 @@ export class LiveWorld {
   timing: UpdateTiming | null = null;
   private buildError = '';
   private notice = '';
-  private pending?: { abort: AbortController; prepared?: PreparedWorld; revision: LiveRevision; started: number; preparedAt: number };
+  private pending?: { abort: AbortController; prepared?: PreparedWorld; revision: LiveRevision; started: number; preparedAt: number; refresh: boolean; contextual: Set<string>; model: Model | null; recovery?: string };
+  private contextual = new Set<string>();
+  private contextModel: Model | null = null;
   private work: Promise<void> = Promise.resolve();
   private revisionRequest = 0;
   private frameIntervals = new Float32Array(180);
@@ -60,9 +73,10 @@ export class LiveWorld {
   }
 
   constructor(
-    engine: Engine,
+    private engine: Engine,
     private prepare: (entries: ReadonlyMap<string, unknown>, signal: AbortSignal) => Promise<PreparedWorld>,
     private status: (text: string) => void,
+    private analysis: () => Model | null,
   ) {
     engine.beforeFrame(() => {
       const now = performance.now();
@@ -82,6 +96,13 @@ export class LiveWorld {
       else this.show(this.buildError || (this.pending ? 'Preparing world update…' : this.notice));
     };
     this.events.onerror = () => this.show('Live compiler disconnected. Reconnecting…');
+  }
+
+  refreshAnalysis() {
+    const revision = this.pending?.revision ?? (this.paused ? this.active : this.latest ?? this.active);
+    if (revision && (this.contextual.size || revision.id !== this.active?.id)) {
+      this.stage(revision, this.contextual.size > 0, this.pending?.recovery);
+    }
   }
 
   setPaused(paused: boolean) {
@@ -116,30 +137,51 @@ export class LiveWorld {
     this.pending = undefined;
   }
 
-  private stage(revision: LiveRevision) {
+  private stage(revision: LiveRevision, refresh = false, recovery?: string) {
     this.cancel();
-    if (revision.id === this.active?.id) { this.show(this.buildError || this.notice); return; }
-    const task = { abort: new AbortController(), prepared: undefined as PreparedWorld | undefined, revision, started: performance.now(), preparedAt: 0 };
+    if (!refresh && revision.id === this.active?.id) { this.show(this.buildError || this.notice); return; }
+    const task = { abort: new AbortController(), prepared: undefined as PreparedWorld | undefined, revision, started: performance.now(), preparedAt: 0, refresh, contextual: new Set(this.contextual), model: null as Model | null, recovery };
     this.pending = task;
-    this.show(this.buildError || 'Preparing world update…');
+    this.show(recovery ? 'Restoring the previous world…' : this.buildError || 'Preparing world update…');
     this.work = this.work.then(async () => {
       const { signal } = task.abort;
       try {
         signal.throwIfAborted();
+        const model = task.model = this.analysis();
+        const refreshContext = refresh || model !== this.contextModel;
+        let snapshot: WorldAnalysis | undefined;
+        const getAnalysis = () => snapshot ??= {
+          binary: model?.info.path ?? null,
+          functions: (model?.fns ?? []).slice(0, 20_000).map(({ addr, name, size, nbbs, cc }) => ({ addr, name, size, nbbs, cc })),
+          truncated: (model?.fns.length ?? 0) > 20_000,
+        };
         const changes = new Map<string, unknown>();
         for (const [id, file] of Object.entries(revision.entries)) {
-          if (file !== this.active?.entries[id]) changes.set(id, await readEntry(revision.id, file, signal));
+          if (file === this.active?.entries[id] && !(refreshContext && this.contextual.has(id))) continue;
+          const entry = await readEntry(revision.id, file, signal, getAnalysis);
+          changes.set(id, entry.value);
+          if (entry.contextual) task.contextual.add(id);
+          else task.contextual.delete(id);
         }
         for (const id of Object.keys(this.active?.entries ?? {})) {
-          if (!Object.hasOwn(revision.entries, id)) changes.set(id, null);
+          if (!Object.hasOwn(revision.entries, id)) {
+            changes.set(id, null);
+            task.contextual.delete(id);
+          }
         }
         const prepared = await this.prepare(changes, signal);
         if (signal.aborted) prepared.discard();
-        else { task.prepared = prepared; task.preparedAt = performance.now(); }
+        else {
+          task.prepared = {
+            ...prepared,
+            valid: () => (!task.contextual.size || this.analysis() === model) && prepared.valid?.() !== false,
+          };
+          task.preparedAt = performance.now();
+        }
       } catch (error) {
         if (signal.aborted) return;
         this.pending = undefined;
-        this.show((error as Error).message);
+        this.show(recovery ? `World recovery failed. ${(error as Error).message}` : (error as Error).message);
       }
     });
   }
@@ -147,16 +189,27 @@ export class LiveWorld {
   private apply() {
     const task = this.pending;
     if (!task?.prepared) return;
-    if (task.prepared.valid && !task.prepared.valid()) { this.stage(task.revision); return; }
+    if (task.prepared.valid && !task.prepared.valid()) { this.stage(task.revision, task.refresh, task.recovery); return; }
     if (task.prepared.ready && !task.prepared.ready()) { this.show(this.buildError || 'World edit waiting for movement to finish…'); return; }
     this.pending = undefined;
     const start = performance.now();
-    task.prepared.commit();
-    this.active = task.revision;
+    const previous = this.active;
+    this.active = task.revision.id ? task.revision : null;
+    this.contextual = task.contextual;
+    this.contextModel = task.model;
+    const recover = (error: string) => {
+      if (task.recovery || task.revision.id === previous?.id) this.show(error);
+      else this.stage(previous ?? STARTUP, false, error);
+    };
+    try { task.prepared.commit(); }
+    catch (failure) { recover(String(failure)); return; }
     this.timing = {
       id: task.revision.id, buildMs: task.revision.buildMs, prepareMs: task.preparedAt - task.started,
       waitMs: start - task.preparedAt, commitMs: performance.now() - start,
     };
-    this.show(this.buildError || this.notice);
+    this.engine.checkNextDraw(error => {
+      if (error) recover(error);
+      else this.show(task.recovery ? `Restored the previous world. ${task.recovery}` : this.buildError || this.notice);
+    });
   }
 }

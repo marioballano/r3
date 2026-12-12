@@ -27,8 +27,17 @@ export interface PropBatch {
 
 export interface PropsRecipe {
   kind: 'props';
-  scope?: 'city' | 'world';
+  scope?: 'city' | 'world' | 'room';
+  /** Show a room-relative layer only at this basic block address. */
+  block?: number;
   batches: PropBatch[];
+}
+
+/** A worker receives this snapshot when its entry exports `analysis = true`. */
+export interface WorldAnalysis {
+  binary: string | null;
+  functions: readonly Readonly<{ addr: number; name: string; size: number; nbbs: number; cc: number }>[];
+  truncated: boolean;
 }
 
 export interface CityRecipe {
@@ -38,6 +47,8 @@ export interface CityRecipe {
   height: number;
   /** Roof width as a fraction of the footprint. The door and ground-level walls keep their alignment. */
   taper: number;
+  /** Override tower scale by hexadecimal address or function name. */
+  towers?: Record<string, { width?: number; height?: number }>;
 }
 
 export interface RoomRecipe {
