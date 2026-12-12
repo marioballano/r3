@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { LiveFacade } from '../live/facade';
 import { LiveScenery } from '../live/scenery';
 import { LiveProps } from '../live/props';
+import { LiveTextures } from '../live/textures';
 import { equalShaders, readShaders, validateGraphShader } from '../live/shader-recipe';
 import type { CityRecipe, PreparedWorld, RoomRecipe } from '../live/recipe';
 import { panelShaders } from '../world/control-flow.world';
@@ -177,7 +178,8 @@ export class World {
   constructor(engine: Engine) {
     this.engine = engine;
     const canvas = engine.renderer.domElement;
-    this.facadeStyle = new LiveFacade(engine, () => [...(this.city ? [this.city] : []), ...this.nearbyCities.map(({ city }) => city)]);
+    const textures = new LiveTextures();
+    this.facadeStyle = new LiveFacade(engine, textures, () => [...(this.city ? [this.city] : []), ...this.nearbyCities.map(({ city }) => city)]);
     engine.renderer.localClippingEnabled = true;
     engine.camera.layers.enable(NO_REFLECT_LAYER);
     this.rig = new CameraRig(engine, canvas);
@@ -188,7 +190,7 @@ export class World {
     this.rig.corridorSpeed = () => this.passage?.route?.speedScale;
     const scene = engine.scene;
     this.scenery = new LiveScenery(engine, this.cityGroup);
-    this.props = new LiveProps(scene, this.cityGroup);
+    this.props = new LiveProps(engine, this.cityGroup, textures);
     scene.add(this.cityGroup);
 
     // warp tunnel, parented to the camera
@@ -743,7 +745,7 @@ export class World {
           if (change) staged.push(change);
         } else props.set(id, value);
       }
-      if (props.size) staged.push(this.props.prepare(props, signal));
+      if (props.size) staged.push(await this.props.prepare(props, signal));
     } catch (error) {
       discard();
       throw error;

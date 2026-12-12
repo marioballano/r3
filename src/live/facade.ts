@@ -3,62 +3,32 @@ import { DEFAULT_FACADE, type City } from '../scene/city';
 import type { Engine } from '../scene/engine';
 import type { FacadeRecipe, PreparedWorld } from './recipe';
 import { equalShaders, readShaders } from './shader-recipe';
-
-interface FacadeTexture {
-  key: string;
-  texture: THREE.Texture;
-  bitmap: ImageBitmap;
-}
+import type { LiveTextures, TextureLease } from './textures';
 
 function recipe(value: unknown): FacadeRecipe {
   if (value === null) return DEFAULT_FACADE.shaders;
   if (!value || typeof value !== 'object') throw new Error('Expected a facade description');
   const { texture } = value as Partial<FacadeRecipe>;
-  if (texture !== undefined && (typeof texture !== 'string' || new URL(texture).origin !== location.origin)) {
-    throw new Error('The facade texture must use a local asset');
-  }
+  if (texture !== undefined && typeof texture !== 'string') throw new Error('Invalid facade texture');
   return { ...readShaders(value), texture };
-}
-
-async function loadTexture(url: string, key: string, signal: AbortSignal): Promise<FacadeTexture> {
-  const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error(`Could not load facade texture (${response.status})`);
-  const blob = await response.blob();
-  if (blob.size > 16 * 1024 * 1024) throw new Error('Facade texture exceeds 16 MiB');
-  const bitmap = await createImageBitmap(blob, { imageOrientation: 'flipY' });
-  if (signal.aborted || bitmap.width * bitmap.height > 2048 * 2048) {
-    bitmap.close();
-    signal.throwIfAborted();
-    throw new Error('Facade texture exceeds the pixel budget');
-  }
-  const texture = new THREE.Texture(bitmap);
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  texture.needsUpdate = true;
-  return { key, texture, bitmap };
-}
-
-function release(asset: FacadeTexture | null) {
-  asset?.texture.dispose();
-  asset?.bitmap.close();
 }
 
 export class LiveFacade {
   appearance = DEFAULT_FACADE;
-  private texture: FacadeTexture | null = null;
+  private texture: TextureLease | null = null;
 
-  constructor(private engine: Engine, private cities: () => readonly City[]) {}
+  constructor(private engine: Engine, private assets: LiveTextures, private cities: () => readonly City[]) {}
 
   async prepare(value: unknown, signal: AbortSignal): Promise<PreparedWorld> {
     const { texture: url, ...shaders } = recipe(value);
-    const key = url && new URL(url).pathname.replace(/^\/__r3\/live\/asset\/[^/]+\//, '');
     const previous = this.texture;
-    const next = url && key ? key === previous?.key ? previous : await loadTexture(url, key, signal) : null;
+    const next = url ? await this.assets.acquire(url, THREE.NoColorSpace, signal) : null;
     const appearance = { shaders, texture: next?.texture ?? null };
     const changed = !equalShaders(shaders, this.appearance.shaders);
     const staged = new Map<City, THREE.ShaderMaterial>();
     const discard = () => {
       for (const material of staged.values()) material.dispose();
-      if (next !== previous) release(next);
+      next?.release();
     };
 
     try {
@@ -91,7 +61,7 @@ export class LiveFacade {
         for (const material of staged.values()) material.dispose();
         this.appearance = appearance;
         this.texture = next;
-        if (next !== previous) release(previous);
+        previous?.release();
       },
       discard,
     };

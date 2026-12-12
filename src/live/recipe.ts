@@ -18,7 +18,10 @@ export interface PropInstance {
 
 export interface PropBatch {
   name: string;
-  shape: 'box' | 'sphere' | 'cylinder' | { positions: Float32Array; indices?: Uint16Array | Uint32Array };
+  shape: 'box' | 'sphere' | 'cylinder' | { positions: Float32Array; uv?: Float32Array; indices?: Uint16Array | Uint32Array };
+  texture?: string;
+  shader?: ShaderRecipe;
+  transparent?: boolean;
   instances: PropInstance[];
 }
 

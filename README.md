@@ -333,6 +333,7 @@ Edit `city.world.ts` to change the tower layout, spacing, dimensions, and roof s
 Edit `rooms.world.ts` for room dimensions, corridor profiles, and finishes. Use `control-flow.world.ts`
 and `constellation.world.ts` for the graph materials.
 Add a `<name>.world.ts` file that exports a function returning a `PropsRecipe` to add instanced props. Delete the file to remove them.
+Each batch can use a primitive or custom vertex buffers, an imported texture, and an instanced GLSL material.
 The build process publishes a revision that the current scene applies without reloading the page or reopening the binary.
 Build errors leave the last working appearance visible. See the [live editing plan](docs/live-world-reload.md) for the architecture and verification targets.
 

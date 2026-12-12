@@ -1,7 +1,7 @@
 // Builds run against a temporary copy of the world. The working tree can be edited independently.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,16 +136,37 @@ try {
     await page.evaluate(`window.__steady = { ...${app}.world.engine.renderer.info.memory };`);
 
     const props = path.join(directory, 'beacon.world.ts');
-    await writeFile(props, `export default () => ({ kind: 'props', batches: [
-      { name: 'beacon', shape: { positions: new Float32Array([-1, 0, 0, 1, 0, 0, 0, 2, 0]) },
-        instances: [{ position: [0, 35, 0], scale: [2, 2, 2], color: 0xffaa44 }] }
+    await writeFile(props, `const texture = new URL('./facade.png', import.meta.url).href;
+      export default () => ({ kind: 'props', batches: [
+      { name: 'beacon', shape: { positions: new Float32Array([-1, 0, 0, 1, 0, 0, 0, 2, 0]), uv: new Float32Array([0, 0, 1, 0, 1, 1]) },
+        texture, instances: [{ position: [0, 35, 0], scale: [2, 2, 2], color: 0xffaa44 }] },
+      { name: 'animated-top', shape: 'box', texture, shader: {
+          vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }',
+          fragmentShader: 'varying vec2 vUv; uniform sampler2D uMap; uniform float uTime; void main() { gl_FragColor = texture2D(uMap, vUv) * (0.75 + 0.25 * sin(uTime)); }',
+        }, instances: [{ position: [0, 37, 0], scale: [1, 1, 1] }] }
     ] });`);
     revision = await next(revision);
-    assert.ok(await page.evaluate(`${app}.world.engine.scene.getObjectByName('world-props:beacon').children[0].isInstancedMesh`));
+    assert.ok(await page.evaluate(`(() => {
+      const { children: [beacon, top] } = ${app}.world.engine.scene.getObjectByName('world-props:beacon');
+      return beacon.isInstancedMesh && top.isInstancedMesh && beacon.material.map === top.material.uniforms.uMap.value;
+    })()`));
     assert.ok(await page.evaluate(`${app}.world.sky.mesh === __liveBefore.sky`));
-    await unlink(props);
+
+    const textureBytes = await readFile(texture);
+    await writeFile(texture, 'not a supported image');
+    await wait(`${app}.live.latest.id !== ${JSON.stringify(revision)} && /image|bitmap|texture/i.test(${app}.live.diagnostic)`);
+    assert.equal(await active(), revision);
+    await writeFile(texture, textureBytes);
+    await wait(`${app}.live.latest.id === ${JSON.stringify(revision)} && !${app}.live.diagnostic`);
+
+    const renamed = path.join(directory, 'lookout.world.ts');
+    await rename(props, renamed);
     revision = await next(revision);
     assert.equal(await page.evaluate(`!!${app}.world.engine.scene.getObjectByName('world-props:beacon')`), false);
+    assert.equal(await page.evaluate(`!!${app}.world.engine.scene.getObjectByName('world-props:lookout')`), true);
+    await unlink(renamed);
+    revision = await next(revision);
+    assert.equal(await page.evaluate(`!!${app}.world.engine.scene.getObjectByName('world-props:lookout')`), false);
 
     const cycles = Number(process.env.R3_LIVE_STRESS ?? 6);
     for (let i = 0; i < cycles; i++) {

@@ -1,5 +1,9 @@
 import * as THREE from 'three';
+import { globals } from '../shaders/common';
+import type { Engine } from '../scene/engine';
 import type { PreparedWorld, PropBatch, PropsRecipe, Triple } from './recipe';
+import { readShaders } from './shader-recipe';
+import type { LiveTextures, TextureLease } from './textures';
 
 interface PropLayer {
   group: THREE.Group;
@@ -22,7 +26,7 @@ function makeGeometry(shape: PropBatch['shape'], vertexBudget: number) {
     case 'sphere': return new THREE.SphereGeometry(0.5, 16, 12);
     case 'cylinder': return new THREE.CylinderGeometry(0.5, 0.5, 1, 16);
     default: {
-      const { positions, indices } = shape ?? {};
+      const { positions, uv, indices } = shape ?? {};
       const vertices = positions?.length / 3;
       if (!(positions instanceof Float32Array) || !vertices || vertices > vertexBudget || !Number.isInteger(vertices) || !positions.every(Number.isFinite)) {
         throw new Error('Invalid prop mesh positions');
@@ -30,8 +34,11 @@ function makeGeometry(shape: PropBatch['shape'], vertexBudget: number) {
       if (indices ? !(indices instanceof Uint16Array || indices instanceof Uint32Array) || indices.length > MAX_VERTICES * 3 || indices.length % 3 || !indices.every(i => i < vertices) : vertices % 3) {
         throw new Error('Invalid prop mesh triangles');
       }
+      if (uv && (!(uv instanceof Float32Array) || uv.length !== vertices * 2 || !uv.every(Number.isFinite))) throw new Error('Invalid prop mesh UV coordinates');
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
       if (indices) geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      if (uv) geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geometry.computeVertexNormals();
       return geometry;
     }
   }
@@ -40,9 +47,9 @@ function makeGeometry(shape: PropBatch['shape'], vertexBudget: number) {
 export class LiveProps {
   private layers = new Map<string, PropLayer>();
 
-  constructor(private scene: THREE.Scene, private city: THREE.Group) {}
+  constructor(private engine: Engine, private city: THREE.Group, private textures: LiveTextures) {}
 
-  prepare(entries: ReadonlyMap<string, unknown>, signal: AbortSignal): PreparedWorld {
+  async prepare(entries: ReadonlyMap<string, unknown>, signal: AbortSignal): Promise<PreparedWorld> {
     const staged = new Map<string, PropLayer>();
     const unchanged = [...this.layers].filter(([id]) => !entries.has(id)).map(([, layer]) => layer);
     let remainingInstances = MAX_INSTANCES - unchanged.reduce((n, layer) => n + layer.count, 0);
@@ -52,7 +59,7 @@ export class LiveProps {
       for (const [id, value] of entries) {
         signal.throwIfAborted();
         if (value === null) continue;
-        const layer = this.createLayer(id, value, remainingInstances, remainingVertices);
+        const layer = await this.createLayer(id, value, remainingInstances, remainingVertices, signal);
         staged.set(id, layer);
         remainingInstances -= layer.count;
         remainingVertices -= layer.vertices;
@@ -76,7 +83,7 @@ export class LiveProps {
     };
   }
 
-  private createLayer(id: string, value: unknown, remainingInstances: number, remainingVertices: number): PropLayer {
+  private async createLayer(id: string, value: unknown, remainingInstances: number, remainingVertices: number, signal: AbortSignal): Promise<PropLayer> {
     const recipe = value as Partial<PropsRecipe>;
     if (recipe?.kind !== 'props' || !Array.isArray(recipe.batches) || recipe.batches.length > 32 || (recipe.scope && recipe.scope !== 'city' && recipe.scope !== 'world')) {
       throw new Error(`${id} must return a props description with up to 32 batches`);
@@ -85,10 +92,16 @@ export class LiveProps {
     group.name = `world-props:${id}`;
     const material = new THREE.MeshBasicMaterial();
     const meshes: THREE.InstancedMesh[] = [];
+    const geometries: THREE.BufferGeometry[] = [];
+    const materials: THREE.Material[] = [material];
+    const shaders: THREE.ShaderMaterial[] = [];
+    const textures: TextureLease[] = [];
     const dispose = () => {
       group.removeFromParent();
-      for (const mesh of meshes) { mesh.dispose(); mesh.geometry.dispose(); }
-      material.dispose();
+      for (const mesh of meshes) mesh.dispose();
+      for (const geometry of geometries) geometry.dispose();
+      for (const surface of materials) surface.dispose();
+      for (const texture of textures) texture.release();
     };
     let count = 0;
     let vertices = 0;
@@ -104,10 +117,28 @@ export class LiveProps {
         count += batch.instances.length;
         if (count > remainingInstances) throw new Error('The world exceeds the prop instance budget');
         const geometry = makeGeometry(batch.shape, remainingVertices - vertices);
-        const mesh = new THREE.InstancedMesh(geometry, material, batch.instances.length);
-        meshes.push(mesh);
+        geometries.push(geometry);
         vertices += geometry.getAttribute('position').count;
         if (vertices > remainingVertices) throw new Error('The world exceeds the prop vertex budget');
+        let surface: THREE.Material = material;
+        let texture: TextureLease | undefined;
+        if (batch.texture) {
+          texture = await this.textures.acquire(batch.texture, THREE.SRGBColorSpace, signal);
+          textures.push(texture);
+        }
+        if (batch.shader) {
+          const shader = new THREE.ShaderMaterial({
+            ...readShaders(batch.shader), uniforms: { ...globals, uMap: { value: texture?.texture ?? null } },
+            transparent: batch.transparent === true, depthWrite: batch.transparent !== true,
+          });
+          surface = shader;
+          shaders.push(shader);
+        } else if (texture || batch.transparent) {
+          surface = new THREE.MeshBasicMaterial({ map: texture?.texture, transparent: batch.transparent === true });
+        }
+        if (surface !== material) materials.push(surface);
+        const mesh = new THREE.InstancedMesh(geometry, surface, batch.instances.length);
+        meshes.push(mesh);
         mesh.name = batch.name;
         for (const [i, instance] of batch.instances.entries()) {
           const rotation = instance?.rotation ?? [0, 0, 0];
@@ -125,10 +156,16 @@ export class LiveProps {
         mesh.computeBoundingSphere();
         group.add(mesh);
       }
+      if (shaders.length) {
+        const scene = new THREE.Scene();
+        scene.add(group);
+        try { await this.engine.validateShaders(scene, shaders, signal); }
+        finally { group.removeFromParent(); }
+      }
     } catch (error) {
       dispose();
       throw error;
     }
-    return { group, parent: recipe.scope === 'world' ? this.scene : this.city, count, vertices, dispose };
+    return { group, parent: recipe.scope === 'world' ? this.engine.scene : this.city, count, vertices, dispose };
   }
 }
