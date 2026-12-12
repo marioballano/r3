@@ -16,6 +16,8 @@ export interface WristApp {
   history(n: number): { label: string; current: boolean; go(): void }[];
   back(): void;
   forward(): void;
+  street(): void;
+  city(): void;
 }
 
 /** The app's state as WristOS sees it, refreshed a few times a second. */
@@ -82,8 +84,12 @@ const status: Tab = {
     const at = c.room ? c.room.addr : c.seek;
     if (at !== null) head.push({ text: `@${hex(at)}`, style: 'addr' });
     head.push({ text: c.walking ? 'ON FOOT' : c.scale, style: 'group' });
-    if (fi === null && !c.walking) head.push({ text: 'point at something and pull the trigger', style: 'dim' });
-    return { head, items: [] };
+    if (fi === null && !c.walking) head.push({ text: 'Point and pinch or pull the trigger', style: 'dim' });
+    const items: Entry[] = c.ready ? [
+      c.walking && !c.inside ? { text: 'City overview', act: () => c.app.city() }
+        : { text: c.inside ? 'Return to street' : 'Walk the streets', act: () => c.app.street() },
+    ] : [];
+    return { head, items };
   },
 };
 
@@ -92,7 +98,7 @@ const selection: Tab = {
   view(c) {
     const m = c.model;
     const fi = focusFn(c);
-    if (!m || fi === null) return { head: [{ text: 'no selection', style: 'title' }, { text: 'point at a tower and pull the trigger', style: 'dim' }], items: [] };
+    if (!m || fi === null) return { head: [{ text: 'no selection', style: 'title' }, { text: 'Point at a tower and pinch or pull the trigger', style: 'dim' }], items: [] };
     const head: Row[] = [
       { text: m.fns[fi].name, style: 'title' },
       { text: fnLine(m, fi), style: 'body' },

@@ -646,7 +646,7 @@ export class BlockRoom {
     this.showPage(this.page + step);
   }
 
-  aimExit(eye: THREE.Vector3, direction: THREE.Vector3) {
+  aimExit(eye: THREE.Vector3, direction: THREE.Vector3, reach = Infinity) {
     const at = eye.clone().sub(this.group.position);
     return this.exits.find((exit) => {
       const forward = direction.x * exit.nx + direction.z * exit.nz;
@@ -654,7 +654,7 @@ export class BlockRoom {
       const t = ((exit.x - at.x) * exit.nx + (exit.z - at.z) * exit.nz) / forward;
       const y = at.y + t * direction.y - exit.y + EYE_HEIGHT;
       const across = exit.nx ? at.z + t * direction.z - exit.z : at.x + t * direction.x - exit.x;
-      if (t < 0) return false;
+      if (t < 0 || t > reach) return false;
       if (exit.radius) return Math.hypot(across, y - EYE_HEIGHT) <= exit.radius;
       return y >= 0 && y <= 3.46 && Math.abs(across) <= exit.opening.halfWidth;
     });

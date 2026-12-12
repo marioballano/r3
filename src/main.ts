@@ -155,6 +155,8 @@ class App {
         })),
       back: () => this.back(),
       forward: () => this.forward(),
+      street: () => this.requestView('street'),
+      city: () => this.requestView('city'),
     });
     window.addEventListener('keydown', event => {
       if (!event.isTrusted || !this.ready || !this.world.engine.presenting || !this.xr.os.inTerminalTab || !this.xr.terminal.key(event)) return;

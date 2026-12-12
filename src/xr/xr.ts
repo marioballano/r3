@@ -9,6 +9,7 @@ import { audio } from '../audio/audio';
 import { hex } from '../types';
 import { TextPanel } from './panel';
 import { Gloves } from './hands/gloves';
+import { StreetGesture } from './hands/streetGesture';
 import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
 import type { ClippyVR } from '../ui/clippy';
@@ -138,6 +139,7 @@ function dotMesh() {
 // -------------------------------------------------------------------- XR mode
 export class XRMode {
   readonly terminal = new WristTerminal((command, write, cols) => this.app.command(command, write, cols));
+  private readonly streetGesture = new StreetGesture();
   private engine;
   private renderer;
   private rig = new THREE.Group();
@@ -328,6 +330,7 @@ export class XRMode {
     this.tip.mesh.visible = false;
     this.clippy.hide();
     this.os.unmount();
+    this.streetGesture.reset();
     for (const hand of this.hands) hand.touch.clear();
     const live = this.app.live?.();
     if (live) live.source.editing = false;
@@ -431,7 +434,9 @@ export class XRMode {
   }
 
   private onFlight(pos: THREE.Vector3, target: THREE.Vector3) {
-    if (!this.renderer.xr.isPresenting || this.scaleMode === 'table') return;
+    if (!this.renderer.xr.isPresenting) return;
+    if (this.world.rig.mode === 'walk' && this.scaleMode !== 'life') this.setScale('life');
+    if (this.scaleMode === 'table') return;
     this.follow = true;
     this.followHead.copy(this.headLocal);
     const d = target.clone().sub(pos);
@@ -488,7 +493,7 @@ export class XRMode {
     this.lodCam.position.copy(eye);
     this.lodCam.quaternion.copy(q);
     this.lodCam.updateMatrixWorld(true);
-    this.input();
+    this.input(dt);
   }
 
   private after(dt: number) {
@@ -754,12 +759,17 @@ export class XRMode {
     return now && !was;
   }
 
-  private input() {
+  private input(dt: number) {
     const L = this.side('left');
     const R = this.side('right');
     const st = this.app.status();
     const walking = this.world.rig.mode === 'walk';
     const inside = walking && this.world.view === 'interior';
+    if (!st.ready || walking || this.follow || this.world.transitioning || this.os.hovering || this.clippy.hovering) this.streetGesture.reset();
+    else {
+      const tracked = (side: 'left' | 'right') => this.hands.find(h => h.source?.hand && h.source.handedness === side)?.tracked;
+      if (this.streetGesture.update(dt, tracked('left'), tracked('right'), this.headLocal, this.headLocalQ)) this.app.street();
+    }
     if (R >= 0) {
       const grip = !!this.gamepad(R)!.buttons[1]?.pressed;
       // A uses the current door or opens the core / selected block.
@@ -855,7 +865,9 @@ export class XRMode {
   private updatePointers() {
     const eye = this.headWorld();
     // the ray on the wrist screen ends there
-    const hit = this.os.rayPoint ?? this.clippy.rayPoint ?? this.world.hitPoint;
+    const ray = this.hands[this.active]?.aiming ? this.hands[this.active].aim : null;
+    const door = ray && !this.world.xrPickOff ? this.world.xrDoor(ray) : null;
+    const hit = this.os.rayPoint ?? this.clippy.rayPoint ?? door?.point ?? this.world.hitPoint;
     const pick = this.world.hovered;
     this.hands.forEach((h, i) => {
       h.laser.visible = h.aiming && !this.follow;
@@ -864,7 +876,7 @@ export class XRMode {
       const on = i === this.active;
       const mat = h.laser.material as THREE.MeshBasicMaterial;
       mat.opacity = on ? 0.8 : 0.22;
-      mat.color.set(on && (pick || this.os.hovering || this.clippy.hovering) ? 0xff2bd6 : 0x00f0ff);
+      mat.color.set(on && (door || pick || this.os.hovering || this.clippy.hovering) ? 0xff2bd6 : 0x00f0ff);
       const start = h.aim.origin.clone();
       const distance = on && hit ? hit.clone().sub(start).dot(h.aim.direction) : 6 * this.S;
       const end = h.aim.at(Math.max(0, distance), new THREE.Vector3());

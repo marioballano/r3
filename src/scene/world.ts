@@ -1279,9 +1279,41 @@ export class World {
     return null;
   }
 
-  /** WebXR trigger: a click on whatever the controller ray hits; a quick second press is a double-click on the first one's target. */
+  xrDoor(ray: THREE.Ray): { point: THREE.Vector3; use(): void } | null {
+    if (this.rig.mode !== 'walk' || this.transitioning || this.rig.walkBlocked || this.rig.flying || this.passage || this.roomMap) return null;
+    const reach = 6;
+    const { origin, direction } = ray;
+    if (this.room) {
+      const exit = this.room.aimExit(origin, direction, reach);
+      if (!exit) return null;
+      const center = this.room.doorwayPosition(exit);
+      const distance = ((center.x - origin.x) * exit.nx + (center.z - origin.z) * exit.nz) / (direction.x * exit.nx + direction.z * exit.nz);
+      return { point: ray.at(distance, center), use: () => this.ev.roomExit?.(exit, true) };
+    }
+    if (this.view !== 'city' || direction.z >= -0.01) return null;
+    let door: Tower | null = null;
+    let distance = reach;
+    for (const tower of this.nearbyTowers(origin)) {
+      const t = (tower.pos.z + tower.width / 2 - origin.z) / direction.z;
+      if (t < 0 || t > distance) continue;
+      const width = archHalfWidthAt(origin.y + t * direction.y, STREET_ARCH.halfWidth, STREET_ARCH.height);
+      if (Math.abs(origin.x + t * direction.x - tower.pos.x) >= width) continue;
+      door = tower;
+      distance = t;
+    }
+    if (!door) return null;
+    const tower = door;
+    return { point: ray.at(distance, new THREE.Vector3()), use: () => this.ev.enterTower?.(tower, true) };
+  }
+
+  /** XR trigger or pinch. A quick second press opens the first target's detail. */
   xrSelect(hand?: number) {
     if (this.transitioning || this.placeholder) return;
+    if (this.rig.mode === 'walk') {
+      this.lastXrSelect = { pick: null, t: 0 };
+      if (this.xrRay && !this.xrPickOff) this.xrDoor(this.xrRay)?.use();
+      return;
+    }
     const now = performance.now();
     const last = this.lastXrSelect;
     if (hand === last.hand && now - last.t < 450) {
