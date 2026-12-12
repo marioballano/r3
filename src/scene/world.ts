@@ -173,7 +173,7 @@ export class World {
   lod: { camera: THREE.PerspectiveCamera; viewH: number } | null = null;
   private fogRadius = 160;
   private fogOn = true;
-  private lastXrSelect: { pick: Pick | null; t: number } = { pick: null, t: 0 };
+  private lastXrSelect: { pick: Pick | null; t: number; hand?: number } = { pick: null, t: 0 };
 
   constructor(engine: Engine) {
     this.engine = engine;
@@ -1278,17 +1278,17 @@ export class World {
   }
 
   /** WebXR trigger: a click on whatever the controller ray hits; a quick second press is a double-click on the first one's target. */
-  xrSelect() {
+  xrSelect(hand?: number) {
     if (this.transitioning || this.placeholder) return;
     const now = performance.now();
     const last = this.lastXrSelect;
-    if (now - last.t < 450) {
+    if (hand === last.hand && now - last.t < 450) {
       this.lastXrSelect = { pick: null, t: 0 };
       this.ev.dbl?.(last.pick ?? this.pickNow());
       return;
     }
     const pick = this.pickNow();
-    this.lastXrSelect = { pick, t: now };
+    this.lastXrSelect = { pick, t: now, hand };
     this.ev.click?.(pick);
   }
 

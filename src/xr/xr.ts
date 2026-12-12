@@ -53,6 +53,8 @@ interface Hand {
   source: XRInputSource | null;
   laser: THREE.Mesh;
   dot: THREE.Mesh;
+  aim: THREE.Ray;
+  aiming: boolean;
   pressed: boolean[];
   snapArmed: boolean;
   flickArmed: boolean;
@@ -78,6 +80,7 @@ THREE.ShaderMaterial.prototype.onBeforeCompile = function (this: THREE.ShaderMat
 const UP = new THREE.Vector3(0, 1, 0);
 const FORWARD = new THREE.Vector3(0, 0, -1);
 const TIP = new THREE.Vector3();
+const KNUCKLE = new THREE.Vector3();
 const yawOf = (q: THREE.Quaternion) => {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
   return Math.atan2(-f.x, -f.z);
@@ -193,7 +196,7 @@ export class XRMode {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
-      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), pressed: [], snapArmed: true, flickArmed: true };
+      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pressed: [], snapArmed: true, flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
       hand.laser.name = `xr-laser-${i}`;
@@ -440,6 +443,7 @@ export class XRMode {
   private before(dt: number) {
     this.frame++;
     this.readHead();
+    this.poseHands(dt);
     if (this.needsPlace) {
       this.needsPlace = false;
       if (this.scaleMode === 'table') this.placeTable();
@@ -484,12 +488,6 @@ export class XRMode {
     }
     this.vig += ((this.follow || this.world.transitioning ? 1 : this.vel.length() > 0.5 * SPEED[this.scaleMode] * this.S ? 0.6 : 0) - this.vig) * Math.min(1, dt * 6);
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
-    this.hands.forEach((h, i) => {
-      const hover = i === this.active && !!h.source && !!this.world.hovered;
-      if (h.source?.hand) this.gloves.track(dt, h.tracked, hover);
-      else if (h.source) this.gloves.update(dt, h.mount, h.source.gamepad, hover);
-      this.gloves.aimForearm(dt, h.mount, this.headLocal, this.headLocalQ);
-    });
     // WristOS: glance, pokes with the right index fingertip, screen refresh
     const right = this.hands.find((h) => h.source?.handedness === 'right');
     const tip = right && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) ? TIP : null;
@@ -498,6 +496,16 @@ export class XRMode {
     this.updatePointers();
     this.renderer.xr.updateCamera(this.head);
     this.cullingFrustum();
+  }
+
+  private poseHands(dt: number) {
+    this.hands.forEach((h, i) => {
+      if (!h.source) return;
+      const hover = i === this.active && (!!this.world.hovered || this.os.hovering || this.clippy.hovering);
+      if (h.source.hand) this.gloves.track(dt, h.tracked, hover);
+      else this.gloves.update(dt, h.mount, h.source.gamepad, hover);
+      this.gloves.aimForearm(dt, h.mount, this.headLocal, this.headLocalQ);
+    });
   }
 
   /**
@@ -728,25 +736,43 @@ export class XRMode {
       if (this.edge(L, 5) && !walking) this.cycleScale(); // Y: world scale
       if (this.edge(L, 3) && !walking && st.sel !== null && this.world.view === 'city') this.app.key(String((st.depth % 3) + 1)); // stick click: focus depth
     }
-    // the pointing hand drives hover
-    const h = this.hands[this.active];
-    if (h?.source && h.source.targetRayMode !== 'gaze') {
-      h.ctl.updateMatrixWorld(true);
-      const ray = (this.world.xrRay ??= new THREE.Ray());
-      ray.origin.setFromMatrixPosition(h.ctl.matrixWorld);
-      ray.direction.set(0, 0, -1).transformDirection(h.ctl.matrixWorld);
-      // on the wrist screen or on Clippy, the ray is theirs and the world doesn't pick through it
-      const onWrist = this.os.ray(ray);
-      const onClippy = this.clippy.ray(onWrist ? null : ray);
-      if (onClippy && onClippy !== this.clippyHover) this.pulse(this.active, 0.1, 10);
-      this.clippyHover = onClippy;
-      this.world.xrPickOff = onWrist || !!onClippy;
-    } else {
-      this.world.xrRay = null;
-      this.clippy.ray(null);
-      this.clippyHover = null;
-      this.world.xrPickOff = this.os.ray(null);
+    this.hands.forEach(h => this.aim(h));
+    this.routePointer(this.hands[this.active]);
+  }
+
+  private aim(hand: Hand) {
+    hand.aiming = false;
+    if (!hand.source || hand.source.targetRayMode === 'gaze') return;
+    const ray = hand.aim;
+    if (hand.source.hand && hand.tracked.visible) {
+      const tip = hand.tracked.joints['index-finger-tip'];
+      const base = hand.tracked.joints['index-finger-phalanx-proximal'];
+      if (tip?.visible && base?.visible) {
+        tip.getWorldPosition(ray.origin);
+        base.getWorldPosition(KNUCKLE);
+        ray.direction.subVectors(ray.origin, KNUCKLE);
+        if (ray.direction.lengthSq() > 1e-8) {
+          ray.direction.normalize();
+          hand.aiming = true;
+          return;
+        }
+      }
     }
+    if (!hand.ctl.visible) return;
+    hand.ctl.updateWorldMatrix(true, false);
+    if (hand.source.hand || !hand.mount.visible || !this.gloves.emitter(hand.mount, ray.origin)) ray.origin.setFromMatrixPosition(hand.ctl.matrixWorld);
+    ray.direction.copy(FORWARD).transformDirection(hand.ctl.matrixWorld);
+    hand.aiming = true;
+  }
+
+  private routePointer(hand: Hand | undefined) {
+    const ray = hand?.aiming ? hand.aim : null;
+    this.world.xrRay = ray;
+    const onWrist = this.os.ray(ray);
+    const onClippy = this.clippy.ray(onWrist ? null : ray);
+    if (onClippy && onClippy !== this.clippyHover) this.pulse(this.active, 0.1, 10);
+    this.clippyHover = onClippy;
+    this.world.xrPickOff = onWrist || !!onClippy;
   }
 
   private cycleScale() {
@@ -758,22 +784,17 @@ export class XRMode {
   }
 
   private onSelect(i: number) {
-    if (!this.hands[i]?.source) return;
-    // pointing at the wrist screen: press what the ray is on
-    if (i === this.active && this.os.click()) return this.pulse(i, 0.25, 15);
-    // pointing at Clippy: talk (or stop and send); at his bubble: next page
-    if (i === this.active && this.clippy.click(this.app.clippy())) return this.pulse(i, 0.3, 20);
-    if (i !== this.active) {
-      // first press of the other hand just takes over pointing
-      this.active = i;
-      this.hands[i].ctl.updateMatrixWorld(true);
-      const ray = (this.world.xrRay ??= new THREE.Ray());
-      ray.origin.setFromMatrixPosition(this.hands[i].ctl.matrixWorld);
-      ray.direction.set(0, 0, -1).transformDirection(this.hands[i].ctl.matrixWorld);
-    }
+    const hand = this.hands[i];
+    if (!hand?.source) return;
+    this.aim(hand);
+    if (!hand.aiming) return;
+    this.active = i;
+    this.routePointer(hand);
+    if (this.os.click()) return this.pulse(i, 0.25, 15);
+    if (this.clippy.click(this.app.clippy())) return this.pulse(i, 0.3, 20);
     this.pulse(i, 0.4, 25);
-    this.gloves.select(this.hands[i].mount);
-    this.world.xrSelect();
+    this.gloves.select(hand.mount);
+    this.world.xrSelect(i);
   }
 
   private pulse(i: number, v: number, ms: number) {
@@ -788,23 +809,25 @@ export class XRMode {
     const hit = this.os.rayPoint ?? this.clippy.rayPoint ?? this.world.hitPoint;
     const pick = this.world.hovered;
     this.hands.forEach((h, i) => {
-      const on = i === this.active && !!h.source;
+      h.laser.visible = h.aiming && !this.follow;
+      h.dot.visible = false;
+      if (!h.laser.visible) return;
+      const on = i === this.active;
       const mat = h.laser.material as THREE.MeshBasicMaterial;
       mat.opacity = on ? 0.8 : 0.22;
       mat.color.set(on && (pick || this.os.hovering || this.clippy.hovering) ? 0xff2bd6 : 0x00f0ff);
-      // from the knuckle lens (or the controller) to the hit, or 6 m along the aim ray
-      const start = new THREE.Vector3();
-      if (!this.gloves.emitter(h.mount, start)) start.setFromMatrixPosition(h.ctl.matrixWorld);
-      const end = on && hit ? hit.clone() : start.clone().addScaledVector(new THREE.Vector3(0, 0, -1).transformDirection(h.ctl.matrixWorld), 6 * this.S);
+      const start = h.aim.origin.clone();
+      const distance = on && hit ? hit.clone().sub(start).dot(h.aim.direction) : 6 * this.S;
+      const end = h.aim.at(Math.max(0, distance), new THREE.Vector3());
       this.rig.worldToLocal(start);
-      this.rig.worldToLocal(end);
-      const dir = end.sub(start);
+      const localHit = this.rig.worldToLocal(end);
+      const dir = localHit.clone().sub(start);
       h.laser.position.copy(start);
       h.laser.scale.z = Math.max(1e-4, dir.length());
       h.laser.quaternion.setFromUnitVectors(FORWARD, dir.normalize());
-      h.dot.visible = on && !!hit;
+      h.dot.visible = on && !!hit && distance > 0;
       if (on && hit) {
-        h.dot.position.copy(this.rig.worldToLocal(hit.clone()));
+        h.dot.position.copy(localHit);
         const d = hit.distanceTo(eye) / this.S;
         h.dot.scale.setScalar(Math.max(0.004, d * 0.008));
         h.dot.lookAt(eye);
