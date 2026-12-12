@@ -209,6 +209,10 @@ const help: Tab = {
         ];
     return {
       head: [
+        { text: 'HANDS', style: 'group' },
+        { text: 'Point and pinch index to thumb to select', style: 'dim' },
+        { text: 'Pinch middle fingers and pull both arms to swim', style: 'dim' },
+        { text: c.walking ? 'Touch a door or point and pinch to use it' : 'Hold both hands open, then lower them for street', style: 'dim' },
         { text: 'CONTROLLERS', style: 'group' },
         ...lines.filter(Boolean).map((text): Row => ({ text, style: 'dim' })),
         { text: 'KEYPAD (poke it, or point + trigger)', style: 'group' },

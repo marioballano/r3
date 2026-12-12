@@ -10,7 +10,7 @@ const OUT = process.argv[3] ?? 'shots/xr';
 const BASE = process.env.R3_URL ?? 'http://127.0.0.1:5173';
 mkdirSync(OUT, { recursive: true });
 
-const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const browser = await chromium.launch({ channel: process.env.R3_CHROME_CHANNEL, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 640 }, ignoreHTTPSErrors: true });
 await page.addInitScript({ content: readFileSync(new URL('./xrmock.js', import.meta.url), 'utf8') });
 const errors: string[] = [];
@@ -201,15 +201,14 @@ await wait(500);
 await idle();
 check((await ev<number>(`window.__r3.sel`)) === sel0, '« went back in the history');
 // point the right ray at the NAV tab and pull the trigger
-const TAB_COUNT = await ev<number>(`import('/src/xr/wrist/tabs.ts').then((m) => m.TABS.length)`);
 await ev(`(() => {
   const sc = window.__r3.world.engine.scene, rig = sc.getObjectByName('xr-rig'), V = sc.position.constructor, M = sc.matrix.constructor;
   const scr = sc.getObjectByName('wristos-screen');
   scr.updateWorldMatrix(true, false);
   const w = scr.geometry.parameters.width, h = scr.geometry.parameters.height;
-  // tab bar layout from screen.ts: the tabs share the width the logo leaves, right-aligned
-  const tabs = ${TAB_COUNT}, tw = Math.min(116, Math.floor((640 - 100) / tabs));
-  const u = (640 - 14 - tw * tabs + tw * 2 + tw / 2) / 640, v = 1 - 29 / 500;
+  const { regions, canvas } = ${OS}.screen;
+  const { x0, x1, y0, y1 } = regions.find(r => r.id === 'tab:2');
+  const u = (x0 + x1) / (2 * canvas.width), v = 1 - (y0 + y1) / (2 * canvas.height);
   const target = rig.worldToLocal(scr.localToWorld(new V((u - 0.5) * w, (v - 0.5) * h, 0)));
   const n = new V(0, 0, 1).transformDirection(scr.matrixWorld);
   const from = target.clone().addScaledVector(n, 0.3).add(new V(0.12, -0.05, 0));
@@ -304,15 +303,18 @@ const e2 = (await S()).eye;
 check(Math.hypot(e2[0] - e1[0], e2[2] - e1[2]) > 5, 'flew forward', { from: e1, to: e2 });
 await shot('07-vr-fly');
 
-step('R stick → snap turn');
-const yaw0 = await ev<number>(`(() => { const d = window.__r3.world.engine.camera.getWorldDirection(new (window.__r3.world.engine.camera.position.constructor)()); return Math.atan2(-d.x, -d.z); })()`);
-await ev(`__xr.stick('right', 1, 0)`);
+step('R stick → smooth turn');
+const yaw = () => ev<number>(`(() => { const d = window.__r3.world.engine.camera.getWorldDirection(new (window.__r3.world.engine.camera.position.constructor)()); return Math.atan2(-d.x, -d.z); })()`);
+const yawDelta = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a)));
+const yaw0 = await yaw();
+await ev(`__xr.stick('right', 0.6, 0)`);
 await frames(4);
+const yaw1 = await yaw();
+await frames(4);
+const yaw2 = await yaw();
 await ev(`__xr.stick('right', 0, 0)`);
-await frames(4);
-const yaw1 = await ev<number>(`(() => { const d = window.__r3.world.engine.camera.getWorldDirection(new (window.__r3.world.engine.camera.position.constructor)()); return Math.atan2(-d.x, -d.z); })()`);
-const dy = Math.atan2(Math.sin(yaw1 - yaw0), Math.cos(yaw1 - yaw0));
-check(Math.abs(Math.abs(dy) - Math.PI / 6) < 0.05, 'snap-turned 30°', +((dy * 180) / Math.PI).toFixed(1));
+const increments = [yawDelta(yaw0, yaw1), yawDelta(yaw1, yaw2)];
+check(increments.every(angle => angle > 0.005 && angle < Math.PI / 6), 'the held stick turns across successive frames', increments);
 
 step('R grip + A → walk the streets');
 await ev(`__xr.button('right', 1, true)`);

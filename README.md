@@ -208,8 +208,8 @@ the radar when the browser supports WebXR:
 - **ENTER VR**: you're in the city at life size, at the desktop camera's position.
 - **MR**: passthrough. The current view becomes a miniature on a table in your room.
 
-Pick the binary in the 2D page first (JACK IN, then the picker), then enter VR. The Inspector and the shell are
-2D only; take the headset view off to use them.
+Pick the binary in the 2D page first (JACK IN, then the picker), then enter VR. Open **TERM** on WristOS to
+run commands in the same radare2 session. The Inspector is available on the desktop.
 
 WebXR needs a secure context, so the headset has to open r3 either on `localhost` or over HTTPS:
 
@@ -226,36 +226,48 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | A · B | open Core or visit the selected block's room · return to the previous view (like `Enter` · `Esc`) |
 | X · Y | call-graph constellation · world scale: life size → giant ×12 → tabletop |
 | left stick (+ grip to boost) | fly where your right hand points |
-| right stick | snap turn 30° · rise / sink |
+| right stick | turn smoothly left or right · rise / sink when flying |
 | right grip + right-stick flick | core: walk the control flow (↓ fall-through, → taken, ↑ predecessor, ← back) |
 | right grip + A | walk the streets (like `G`), and back to orbit from the street |
 | on foot: left stick (+ grip to run) | walk where your right hand points; walk through a lit arch to enter its building |
 | on foot: A · B | enter the door in front or take the room exit you face · return to the previous view |
 | left stick click · right stick click | focus depth 1/2/3 · overview |
+| left grip + X / Y | previous / next WristOS tab |
+| both grips + arm pull | swim |
 
-Your hands are late-80s data gloves: a VPL-style perforated black glove with neon fibre-optic strips, and a
-Power Glove keypad on the left forearm. The index finger follows the trigger and points when you lift it off. The
-other fingers close with the grip, and the thumb lifts off the face buttons. The ray leaves a lens on the index
-knuckle, and the fibres glow brighter as fingers curl, turn magenta while the ray is on something and pulse on
-select.
+With headset hand tracking enabled, put down the controllers to use your hands. Both gloves follow all five
+fingers independently. The sleeves aim toward elbows estimated from the headset and wrists. With controllers,
+the index follows the trigger, the middle, ring and little fingers follow the grip, and the thumb follows the
+face buttons.
 
-A card follows the ray with what it points at.
+| Hand movement | Action |
+|---|---|
+| Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
+| Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
+| Pinch thumb to middle finger on both hands and pull both arms back | Swim forward. Reach forward to reset the stroke, then pull again. Look where you want to go. |
+| Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
+| Touch a building, wall or Clippy | Get a visual and audio response. Touch Clippy to talk or send the question. |
+
+Swimming follows the floor in streets and rooms, with vertical movement available in flight and zero-gravity
+rooms. On foot, **STATUS** offers a way back to the street or city overview.
 
 ### WristOS
 
 The left glove's keypad runs **WristOS**, a little wrist computer. Glance at your left wrist like a watch
 (forearm rolled palm-down across the body) and its screen lights up beside the forearm. Otherwise it dims
-to a one-line status. It has five tabs:
+to a one-line status. The tabs are:
 
-- **STATUS**: view, file, selection, seek, scale.
+- **STATUS**: view, file, selection, seek, scale and street navigation.
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.
 - **HELP**: these controls and the keypad's.
+- **TERM**: run radare2 commands, recall previous commands and page through output. Tap the on-screen keys or
+  use a paired keyboard. Enter runs a command, Up and Down recall commands, and Page Up and Page Down scroll.
 - **CLIPPY** (experimental): summon or dismiss r2clippy, talk to him, turn **Voice** on or off, start a new
   conversation and reopen earlier replies.
 
-Poke the keypad with your right index finger (lift it off the trigger to point), or aim the right-hand ray at
-the screen and pull the trigger:
+Tap tabs and keys with your right index fingertip, or aim a laser at the display and pinch or pull the
+trigger. The physical keypad also works with a fingertip:
 
 | Keypad | Action |
 |---|---|
@@ -270,9 +282,9 @@ the screen and pull the trigger:
 
 Summon Clippy from the **CLIPPY** wrist tab (or with `?` before entering VR). He floats at arm's length,
 front left and a little low, and turns to face you. He stays put while you look around and catches up once you
-have looked well away. He keeps his size at every world scale. Point the ray at him and pull the trigger to
-talk. A magenta ring pulses while he listens, and his bubble shows what he hears. He sends the question when you
-stop speaking, or when you pull the trigger on him again. His steps, replies and fortunes appear in the bubble
+have looked well away. He keeps his size at every world scale. Touch him, or point at him and pinch or pull
+the trigger to talk. A magenta ring pulses while he listens, and his bubble shows what he hears. He sends the
+question when you stop speaking or activate him again. His steps, replies and fortunes appear in the bubble
 over his head and are read aloud as on the desktop. Point at a long reply and pull the trigger to turn the page;
 pages also turn by themselves. Questions go through the same r2ai tools as on the desktop, so "take me to main"
 flies you there in the headset.
