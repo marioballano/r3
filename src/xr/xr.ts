@@ -62,6 +62,7 @@ interface Hand {
   dot: THREE.Mesh;
   aim: THREE.Ray;
   aiming: boolean;
+  pinchUntilFrame: number;
   swimPinch: boolean;
   touch: HandTouch;
   pressed: boolean[];
@@ -209,7 +210,7 @@ export class XRMode {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
-      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, swimPinch: false,
+      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pinchUntilFrame: 0, swimPinch: false,
         touch: new HandTouch(this.engine.scene), pressed: [], flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
@@ -229,6 +230,8 @@ export class XRMode {
         hand.source = null;
         hand.laser.visible = false;
         hand.dot.visible = false;
+        hand.aiming = false;
+        hand.pinchUntilFrame = 0;
         hand.touch.clear();
         hand.swimPinch = false;
         this.swim.reset();
@@ -236,7 +239,16 @@ export class XRMode {
         hand.pressed.length = 0;
         if (i === this.active) this.active = this.hands.findIndex(candidate => candidate.source !== null);
       });
+      ctl.addEventListener('selectstart', () => {
+        if (!hand.source?.hand || this.swim.active) return;
+        // Keep the last pointing ray as the index curls in to meet the thumb.
+        if (!hand.aiming) this.aim(hand);
+        if (hand.aiming) hand.pinchUntilFrame = Infinity;
+      });
       ctl.addEventListener('select', () => this.onSelect(i));
+      ctl.addEventListener('selectend', () => {
+        if (hand.pinchUntilFrame) hand.pinchUntilFrame = this.frame;
+      });
       this.hands.push(hand);
     }
     this.gloves.onAttach = (grip, side) => {
@@ -337,7 +349,10 @@ export class XRMode {
     this.os.unmount();
     this.streetGesture.reset();
     this.swim.reset();
-    for (const hand of this.hands) hand.touch.clear();
+    for (const hand of this.hands) {
+      hand.touch.clear();
+      hand.pinchUntilFrame = 0;
+    }
     const live = this.app.live?.();
     if (live) live.source.editing = false;
     world.xrRay = null;
@@ -546,7 +561,7 @@ export class XRMode {
         const tips = hand.source.hand ? FINGERTIPS : FINGERTIPS.slice(0, 1);
         for (const finger of tips) {
           if (!this.gloves.jointWorld(hand.mount, finger, TIP)) continue;
-          hit = (hand.source.handedness === 'right' ? this.os.touch(TIP, this.S * 0.014) : null)
+          hit = (hand.source.handedness === 'right' && finger === 'index-finger-tip' ? this.os.touch(TIP, this.S * 0.014) : null)
             ?? this.clippy.touch(TIP, this.S * 0.014, clippy) ?? this.world.xrTouch(TIP, radius);
           if (hit) break;
         }
@@ -832,6 +847,8 @@ export class XRMode {
   }
 
   private aim(hand: Hand) {
+    if (hand.pinchUntilFrame >= this.frame && hand.tracked.visible && hand.aiming) return;
+    hand.pinchUntilFrame = 0;
     hand.aiming = false;
     if (!hand.source || hand.source.targetRayMode === 'gaze') return;
     const ray = hand.aim;

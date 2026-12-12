@@ -134,13 +134,24 @@ export class WristOS {
   }
 
   // ---------------------------------------------------------------- frame
+  private get visible() {
+    const mesh = this.screen.mesh;
+    if (!mesh.parent) return false;
+    for (let node: THREE.Object3D | null = mesh; node; node = node.parent) if (!node.visible) return false;
+    return true;
+  }
+
   /**
    * Per frame, after the gloves are posed: `eye` is the head (world); `tip` the right index fingertip
    * (world), if a glove is on the right hand.
    */
   update(dt: number, eye: THREE.Vector3, tip: THREE.Vector3 | null) {
     const m = this.screen.mesh;
-    if (!m.parent) return;
+    if (!this.visible) {
+      this.bright = 0;
+      this.poker.update(dt, null, this.keys);
+      return;
+    }
     this.frame++;
     // glance: the screen faces the eyes
     m.updateWorldMatrix(true, false);
@@ -302,7 +313,7 @@ export class WristOS {
   ray(r: THREE.Ray | null): boolean {
     let hover: string | null = null;
     this.rayPoint = null;
-    if (r && this.bright > 0.6 && this.screen.mesh.parent) {
+    if (r && this.bright > 0.6 && this.visible) {
       this.raycaster.ray.copy(r);
       const hit = this.raycaster.intersectObject(this.screen.mesh, false)[0];
       if (hit?.uv) {
@@ -326,7 +337,7 @@ export class WristOS {
   }
 
   touch(point: THREE.Vector3, radius: number): TouchSurface | null {
-    if (this.bright <= 0.55 || !this.screen.mesh.parent) return null;
+    if (this.bright <= 0.55 || !this.visible) return null;
     const target = this.screen.touch(point, radius);
     if (!target) return null;
     return { key: this.screen, point: point.clone(), normal: target.normal, use: () => this.activateRegion(target.hit) };
