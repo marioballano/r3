@@ -28,7 +28,18 @@ export interface PropsRecipe {
   batches: PropBatch[];
 }
 
+export interface CityRecipe {
+  layout: 'hilbert' | 'rows';
+  spacing: number;
+  width: number;
+  height: number;
+  /** Roof width as a fraction of the footprint. The door and ground-level walls keep their alignment. */
+  taper: number;
+}
+
 export interface PreparedWorld {
+  ready?(): boolean;
+  valid?(): boolean;
   commit(): void;
   discard(): void;
 }

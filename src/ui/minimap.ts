@@ -8,6 +8,7 @@ export class Minimap {
   private base: HTMLCanvasElement | null = null;
   private extent = 200;
   private spacing = 0;
+  private revision = 0;
   private label: HTMLElement;
   onTravel: (x: number, z: number) => void = () => {};
 
@@ -36,6 +37,7 @@ export class Minimap {
     const city = this.world.city;
     if (!city) return;
     this.spacing = city.spacing;
+    this.revision = city.layoutRevision;
     const sats = this.world.sats;
     const satScale = sats?.group.scale.x ?? 1;
     const R = (sats ? sats.radius * satScale : city.radius + 44) + 20;
@@ -82,7 +84,7 @@ export class Minimap {
     const visible = w.view === 'city' && !!this.base && !w.isPlaceholder;
     this.el.classList.toggle('hidden', !visible);
     if (!visible) return;
-    if (w.city && w.city.spacing !== this.spacing) this.rebuild();
+    if (w.city && (w.city.spacing !== this.spacing || w.city.layoutRevision !== this.revision)) this.rebuild();
     const S = 220;
     const g = this.cv.getContext('2d')!;
     g.clearRect(0, 0, S, S);

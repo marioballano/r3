@@ -65,7 +65,8 @@ try {
   try {
     await page.goto(`${base}/?open=${encodeURIComponent(binary)}`);
     await page.getByRole('button', { name: 'JACK IN' }).click();
-    await wait(`${app}.ready && ${app}.live.active && !${app}.world.rig.flying`);
+    await wait(`${app}.ready && ${app}.live.active`);
+    await page.evaluate(`${app}.world.rig.stop()`);
     const pid = await until(r2Process, 'radare2 process');
     await page.getByRole('button', { name: 'ENTER VR' }).click();
     await wait(`${app}.world.engine.presenting && __xr.frames > 8`);
@@ -143,6 +144,33 @@ try {
       const { geometries, textures } = ${app}.world.engine.renderer.info.memory;
       return geometries <= __steady.geometries + 2 && textures <= __steady.textures + 2;
     })()`), `GPU resource counts grew after ${cycles} scene swaps`);
+
+    const city = path.join(directory, 'city.world.ts');
+    const citySource = await readFile(city, 'utf8');
+    const cityEdit = citySource.replace("layout: 'hilbert', spacing: 1, width: 1, height: 1, taper: 1", "layout: 'rows', spacing: 1.45, width: 1.3, height: 1.4, taper: 0.65");
+    assert.notEqual(cityEdit, citySource);
+    await page.evaluate(`(async () => {
+      const a = ${app}, w = a.world;
+      const tower = [...w.city.towers].sort((a, b) => b.pos.lengthSq() - a.pos.lengthSq())[0];
+      await a.exclusive(() => a.openRoom(tower.fnIndex, undefined, 'quick'));
+    })()`);
+    await wait(`${app}.world.view === 'interior' && ${app}.world.rig.mode === 'walk'`);
+    await page.evaluate(`(() => {
+      const w = ${app}.world, r = w.room;
+      Object.assign(__liveBefore, { room: r, roomOrigin: r.group.position.clone(), eye: w.engine.camera.position.clone().sub(r.group.position),
+        layout: w.city.layoutRevision, streetMesh: w.city.mesh.geometry, arcMesh: w.arcs.mesh });
+    })()`);
+    await writeFile(city, cityEdit);
+    revision = await next(revision);
+    assert.ok(await page.evaluate(`(() => {
+      const w = ${app}.world, b = __liveBefore, r = w.room;
+      const eye = w.engine.camera.position.clone().sub(r.group.position);
+      return r === b.room && r.group.position.distanceTo(b.roomOrigin) > 0.05 && eye.distanceTo(b.eye) < 0.08 &&
+        w.city.layoutRevision === b.layout + 1 && w.city.mesh.geometry !== b.streetMesh && w.arcs.mesh === b.arcMesh;
+    })()`), 'City layout moved the room and preserved the local viewpoint');
+    await writeFile(city, citySource);
+    await next(revision);
+    await page.evaluate(`(async () => { const a = ${app}; await a.sock.cmd('s ' + __liveBefore.seek); })()`);
     assert.equal(r2Process(), pid);
     assert.equal(await page.evaluate(`(async () => {
       const { world, sock, model, info, nav } = ${app}, b = __liveBefore;
@@ -153,10 +181,15 @@ try {
         && flag.seek === b.seek && flag.text.includes('r3_live_fixture');
     })()`), true);
     assert.deepEqual(errors, []);
-    console.log(`Facade, scenery and prop edits preserved WebXR and radare2. Resource counts settled after ${cycles} swaps.`);
+    console.log(`Facade, scenery, props and city layout edits preserved WebXR and radare2. Resource counts settled after ${cycles} swaps.`);
   } catch (error) {
     console.error(log);
-    console.error(await page.evaluate(`${app}?.live?.diagnostic`));
+    console.error(await page.evaluate(`(() => {
+      const a = ${app};
+      return { diagnostic: a?.live?.diagnostic, ready: a?.ready, active: a?.live?.active?.id,
+        latest: a?.live?.latest?.id, view: a?.world?.view, flying: a?.world?.rig?.flying, frames: __xr.frames };
+    })()`));
+    console.error(errors);
     throw error;
   }
 } finally {

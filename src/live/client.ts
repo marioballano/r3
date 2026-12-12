@@ -109,6 +109,8 @@ export class LiveWorld {
   private apply() {
     const task = this.pending;
     if (!task?.prepared) return;
+    if (task.prepared.valid && !task.prepared.valid()) { this.stage(task.revision); return; }
+    if (task.prepared.ready && !task.prepared.ready()) return;
     this.pending = undefined;
     task.prepared.commit();
     this.active = task.revision;

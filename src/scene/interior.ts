@@ -28,7 +28,7 @@ export class InteriorPlan {
   private depths = new Map<number, number>();
   private positions = new Map<number, THREE.Vector3>();
 
-  constructor(readonly fi: number, readonly graph: FnGraph, tower?: { x: number; z: number; width: number }) {
+  constructor(readonly fi: number, readonly graph: FnGraph, private tower?: () => { x: number; z: number; width: number } | undefined) {
     this.blocks = new Map(graph.blocks.map((b) => [b.addr, b]));
     this.entry = this.blocks.get(graph.addr)
       ?? graph.blocks.find((b) => graph.addr >= b.addr && graph.addr < b.addr + b.size) ?? graph.blocks[0];
@@ -61,19 +61,23 @@ export class InteriorPlan {
         depth = Math.max(depth, halfDepth);
       }
       if (level > 0) z -= lastDepth + depth + 6;
-      else if (tower) {
-        z = tower.z + tower.width / 2 - this.halfDepth(this.entry.addr);
-      }
+      else if (tower) z = -this.halfDepth(this.entry.addr);
       lastDepth = depth;
       const pitch = Math.max(16, depth * 2 + 4);
-      row.forEach((addr, column) => this.positions.set(addr, new THREE.Vector3((tower?.x ?? 0) + (column - center) * pitch, level * FLOOR_HEIGHT, z)));
+      row.forEach((addr, column) => this.positions.set(addr, new THREE.Vector3((column - center) * pitch, level * FLOOR_HEIGHT, z)));
     }
   }
 
   outgoing(addr: number) { return this.edges.get(addr) ?? []; }
   floor(addr: number) { return this.levels.get(addr) ?? 0; }
   halfDepth(addr: number) { return this.depths.get(addr)!; }
-  position(addr: number) { return this.positions.get(addr)!.clone(); }
+  position(addr: number) {
+    const p = this.positions.get(addr)!.clone();
+    const tower = this.tower?.();
+    if (tower) { p.x += tower.x; p.z += tower.z + tower.width / 2; }
+    else if (this.tower) p.z += this.halfDepth(this.entry.addr);
+    return p;
+  }
 
   returnDoorway(addr: number): RoomDoorway {
     return { x: 0, y: EYE_HEIGHT, z: this.halfDepth(addr), nx: 0, nz: 1 };

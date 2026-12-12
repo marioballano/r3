@@ -2,11 +2,11 @@ import * as THREE from 'three';
 import { LiveFacade } from '../live/facade';
 import { LiveScenery } from '../live/scenery';
 import { LiveProps } from '../live/props';
-import type { PreparedWorld } from '../live/recipe';
+import type { CityRecipe, PreparedWorld } from '../live/recipe';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import gsap from 'gsap';
 import type { Engine } from './engine';
-import { CELL, WALK_CELL, City, type Tower } from './city';
+import { CELL, WALK_CELL, City, DEFAULT_CITY, type Tower } from './city';
 import { CityArcs, NO_REFLECT_LAYER } from './callgraph';
 import { EntropyHalo, HALO_GAP } from './entropy';
 import { ImportRing, IMPORT_GAP, StringCloud } from './satellites';
@@ -110,6 +110,7 @@ export class World {
   info: InfoMsg | null = null;
   private cityGroup = new THREE.Group();
   private facadeStyle: LiveFacade;
+  private cityDesign = DEFAULT_CITY;
   private nearbyCities: { data: NearbyCity; city: City }[] = [];
   private cityDistricts: CityDistrict[] = [];
   private activeCityFd?: number;
@@ -353,7 +354,7 @@ export class World {
       this.cityGroup.remove(this.city.group);
       this.city.dispose();
     }
-    this.city = new City(functions, entry, true, this.facadeStyle.appearance);
+    this.city = new City(functions, entry, true, this.facadeStyle.appearance, this.cityDesign);
     this.cityGroup.add(this.city.group);
     this.ground.setCityRadius(this.city.radius);
     if (this.entrances) {
@@ -405,6 +406,10 @@ export class World {
   private setStreetLayout(walking: boolean, updateDistricts = true) {
     const city = this.city;
     if (!city?.setSpacing(walking ? WALK_CELL : CELL)) return;
+    this.refreshStreetLayout(city, updateDistricts);
+  }
+
+  private refreshStreetLayout(city: City, updateDistricts = true) {
     this.clearFacadeStrings();
     this.clearEntranceVista();
     this.updateStreetGeometry();
@@ -419,7 +424,7 @@ export class World {
       const s = (haloRadius + IMPORT_GAP) / this.sats.radius;
       this.sats.group.scale.set(s, 1, s);
     }
-    this.arcs?.setLayoutScale(city.spacing / CELL, this.sats?.group.scale.x ?? 1);
+    this.arcs?.setLayoutScale(city.baseSpacing / CELL, this.sats?.group.scale.x ?? 1);
     if (this.focus) {
       const { fi, depth } = this.focus;
       this.clearFocus(false);
@@ -716,6 +721,10 @@ export class World {
       for (const [id, value] of entries) {
         signal.throwIfAborted();
         if (id === 'facade') staged.push(await this.facadeStyle.prepare(value, signal));
+        else if (id === 'city') {
+          const change = await this.prepareCityDesign(value, signal);
+          if (change) staged.push(change);
+        }
         else if (['sky', 'ground', 'motes', 'rain'].includes(id)) {
           const change = await this.scenery.prepare(id, value, signal);
           if (change) staged.push(change);
@@ -726,7 +735,89 @@ export class World {
       discard();
       throw error;
     }
-    return { commit() { for (const change of staged) change.commit(); }, discard };
+    return {
+      valid: () => staged.every(change => change.valid?.() !== false),
+      ready: () => staged.every(change => change.ready?.() !== false),
+      commit() { for (const change of staged) change.commit(); }, discard,
+    };
+  }
+
+  private async prepareCityDesign(value: unknown, signal: AbortSignal): Promise<PreparedWorld | undefined> {
+    const design = (value === null ? DEFAULT_CITY : value) as CityRecipe;
+    if (!design || !['hilbert', 'rows'].includes(design.layout) || !(
+      design.spacing >= 0.65 && design.spacing <= 3 && design.height >= 0.5 && design.height <= 3 &&
+      design.width >= 0.5 && design.width <= 3 && design.taper >= 0.25 && design.taper <= 1 &&
+      [design.spacing, design.height, design.width, design.taper].every(Number.isFinite)
+    )) throw new Error('Invalid city spacing, building dimensions, taper or layout');
+    const { city, arcs, model, sats } = this;
+    const neighbors = this.nearbyCities;
+    const before = this.cityDesign;
+    const anchorsChanged = design.layout !== before.layout || design.spacing !== before.spacing || design.height !== before.height || design.width !== before.width;
+    if (!anchorsChanged && design.taper === before.taper) return;
+    const current = city?.prepareDesign(design);
+    const districts = neighbors.map(({ city }) => city.prepareDesign(design));
+    const discard = () => { current?.discard(); for (const district of districts) district.discard(); };
+    const satellite = (fi: number) => sats?.sats[sats.satOfFn(fi)]?.pos ?? null;
+    let updateArcs: (() => void) | undefined;
+    try {
+      if (current && arcs && model && anchorsChanged) updateArcs = await arcs.prepareLayout({
+        site: (fi, addr) => current.position(fi, model.frac(fi, addr)) ?? satellite(fi),
+        entry: fi => current.position(fi) ?? satellite(fi),
+      }, signal);
+    } catch (error) { discard(); throw error; }
+    return {
+      valid: () => this.city === city && this.nearbyCities === neighbors && this.arcs === arcs,
+      ready: () => !this.transitioning && !this.rig.flying && !this.passage && !this.rig.walkBlocked,
+      discard,
+      commit: () => {
+        const eye = this.engine.camera.position;
+        const street = this.view === 'city' && this.rig.mode === 'walk';
+        let tower: Tower | undefined;
+        if (street) {
+          let best = Infinity;
+          for (const candidate of this.nearbyTowers(eye)) {
+            const distance = candidate.pos.distanceToSquared(eye);
+            if (distance < best) { best = distance; tower = candidate; }
+          }
+        }
+        const room = this.room;
+        const anchor = room?.group.position.clone() ?? tower?.pos.clone();
+        current?.commit();
+        for (const district of districts) district.commit();
+        this.cityDesign = design;
+        if (!city || !anchorsChanged) return;
+        updateArcs?.();
+        if (this.doorNames) {
+          this.doorNames.group.removeFromParent();
+          this.doorNames.dispose();
+          this.doorNames = null;
+        }
+        this.refreshStreetLayout(city);
+        if (street) this.showStreetLevel();
+        this.hovered = null;
+        this.pointerDirty = true;
+        this.doorway = null;
+        if (room && anchor) {
+          const position = room.plan.position(room.block.addr);
+          const delta = position.clone().sub(anchor);
+          room.group.position.copy(position);
+          this.clearRoomCorridors();
+          this.addRoomCorridors(room);
+          if (this.streetSightline) this.setStreetSightline(this.entryStreetSightline());
+          this.rig.walkFloor = room.floorY + EYE_HEIGHT;
+          if (this.mapReturn) { this.mapReturn.pos.add(delta); this.mapReturn.target.add(delta); }
+          if (this.view === 'interior' && delta.lengthSq() > 0) this.rig.translate(delta);
+          return;
+        }
+        if (this.view !== 'city') return;
+        const position = eye.clone();
+        if (tower && anchor) position.add(tower.pos.clone().sub(anchor));
+        if (street) this.collideWalk(position, position);
+        else if (this.rig.mode === 'drone') this.collide(position);
+        const delta = position.sub(eye);
+        if (delta.lengthSq() > 0) this.rig.translate(delta);
+      },
+    };
   }
 
   loadModel(model: Model, animate = true, keepWalking = false) {
@@ -754,8 +845,8 @@ export class World {
       this.func = null;
     }
     const entryAddr = this.info?.entries?.[0]?.vaddr ?? null;
-    const r = City.radiusFor(model.fns);
-    const footprint = City.radiusFor(model.fns, 0);
+    const r = City.radiusFor(model.fns, 60, this.cityDesign);
+    const footprint = City.radiusFor(model.fns, 0, this.cityDesign);
     this.setFog(r);
     for (const o of [this.halo?.group, this.strings?.labels.mesh, this.sats?.group, this.arcs?.mesh]) if (o) this.cityGroup.remove(o);
     this.halo?.dispose();
@@ -836,7 +927,7 @@ export class World {
         old.delete(data.fd);
         return { data, city: previous.city };
       }
-      const city = new City(data.functions, null, false, this.facadeStyle.appearance);
+      const city = new City(data.functions, null, false, this.facadeStyle.appearance, this.cityDesign);
       city.rise(false);
       this.cityGroup.add(city.group);
       return { data, city };
@@ -889,7 +980,7 @@ export class World {
       { fd, path: this.info?.path ?? '', city: active, mapSizes: this.info?.sections.map(section => section.vsize || section.size) ?? [] },
       ...this.nearbyCities.map(({ data, city }) => ({ ...data, city })),
     ].sort((a, b) => a.fd - b.fd);
-    for (const { city } of this.nearbyCities) city.setSpacing(active.spacing);
+    for (const { city } of this.nearbyCities) city.setSpacing(active.baseSpacing);
     const radii = cities.map(({ city }) => city.radius).sort((a, b) => b - a);
     const hexes = hexCityPositions(cities.length, radii[0] + radii[1] + 30);
     const center = hexes[cities.findIndex(city => city.fd === fd)];
@@ -1251,16 +1342,20 @@ export class World {
       this.room.dispose();
       this.room = null;
     }
-    for (const { route } of this.roomCorridors.values()) {
-      this.engine.scene.remove(route.group);
-      route.dispose();
-    }
-    this.roomCorridors.clear();
+    this.clearRoomCorridors();
     this.setStreetSightline(null);
     if (this.roomMap) this.func?.clearLocation();
     this.roomMap = false;
     this.mapReturn = null;
     this.doorway = null;
+  }
+
+  private clearRoomCorridors() {
+    for (const { route } of this.roomCorridors.values()) {
+      this.engine.scene.remove(route.group);
+      route.dispose();
+    }
+    this.roomCorridors.clear();
   }
 
   private roomEnd(room: BlockRoom, exit: RoomDoorway & { opening: DoorOpening }): PassageEnd {

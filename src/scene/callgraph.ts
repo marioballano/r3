@@ -140,6 +140,37 @@ export class CityArcs {
     this.material.uniforms.uLayout.value.set(towers, imports);
   }
 
+  async prepareLayout(geom: Pick<NodeGeom, 'site' | 'entry'>, signal: AbortSignal) {
+    const attribute = this.mesh.geometry.getAttribute('position');
+    const positions = new Float32Array(attribute.array.length);
+    const segments = this.pairs.length > 6000 ? 12 : 18;
+    const point = new THREE.Vector3();
+    const control = new THREE.Vector3();
+    const curve = new THREE.QuadraticBezierCurve3();
+    let offset = 0;
+    let until = performance.now() + 2;
+    for (const { caller, callee, sites } of this.pairs) {
+      if (performance.now() > until) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        signal.throwIfAborted();
+        until = performance.now() + 2;
+      }
+      const a = geom.site(caller, sites[Math.floor(sites.length / 2)]);
+      const b = geom.entry(callee);
+      if (!a || !b) continue;
+      control.copy(a).add(b).multiplyScalar(0.5);
+      control.y = Math.max(a.y, b.y) + 6 + a.distanceTo(b) * 0.42;
+      curve.v0.copy(a); curve.v1.copy(control); curve.v2.copy(b);
+      for (let i = 0; i < segments; i++) {
+        curve.getPoint(i / segments, point).toArray(positions, offset);
+        curve.getPoint((i + 1) / segments, point).toArray(positions, offset + 3);
+        offset += 6;
+      }
+    }
+    signal.throwIfAborted();
+    return () => { attribute.array.set(positions); attribute.needsUpdate = true; };
+  }
+
   dispose() {
     this.mesh.geometry.dispose();
     this.material.dispose();

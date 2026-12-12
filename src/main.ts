@@ -738,9 +738,16 @@ class App {
     if (running) return running;
     const pending = sock.fn(addr).then((graph) => {
       if (!graph?.blocks?.length || this.sock !== sock || !this.ready) return null;
-      const tower = this.world.city?.towerOfFn(fi);
-      const street = tower && this.world.city?.streetPosition(tower);
-      const plan = new InteriorPlan(fi, graph, tower && street ? { x: street.x, z: street.z, width: tower.width } : undefined);
+      const model = this.model;
+      const plan = new InteriorPlan(fi, graph, () => {
+        if (this.model !== model) return;
+        const city = this.world.city;
+        const tower = city?.towerOfFn(fi);
+        if (city && tower) {
+          const street = city.streetPosition(tower);
+          return { x: street.x, z: street.z, width: tower.width };
+        }
+      });
       this.plans.set(fi, plan);
       return plan;
     }).finally(() => {
@@ -781,11 +788,16 @@ class App {
     if (!m || !sock || m.fns[fi]?.imp || !m.fns[fi]) return;
     const from = w.room;
     const trail = from ? [...this.roomTrail] : [];
-    if (history === 'push' && from) trail.push({
-      fi: from.plan.fi, addr: from.block.addr, pose: w.cameraFrame(),
-      doorway: exit ? { x: exit.x, y: exit.y, z: exit.z, nx: exit.nx, nz: exit.nz, radius: exit.radius,
-        opening: exit.opening, color: exit.color, slide: exit.slide, elevator: exit.elevator } : undefined,
-    });
+    if (history === 'push' && from) {
+      const pose = w.cameraFrame();
+      pose.pos.sub(from.group.position);
+      pose.target.sub(from.group.position);
+      trail.push({
+        fi: from.plan.fi, addr: from.block.addr, pose,
+        doorway: exit ? { x: exit.x, y: exit.y, z: exit.z, nx: exit.nx, nz: exit.nz, radius: exit.radius,
+          opening: exit.opening, color: exit.color, slide: exit.slide, elevator: exit.elevator } : undefined,
+      });
+    }
     if (history === 'back') trail.pop();
     w.rig.walkBlocked = true;
     try {
@@ -809,7 +821,11 @@ class App {
         plan: backPlan, block: backBlock, doorway: back?.doorway,
       } : null,
         (addr) => this.readRoomSummary(sock, addr));
-      await w.enterRoom(room, motion, exit, arrival);
+      const pose = arrival?.pose;
+      const at = room.group.position;
+      await w.enterRoom(room, motion, exit, pose ? {
+        ...arrival, pose: { pos: pose.pos.clone().add(at), target: pose.target.clone().add(at) },
+      } : arrival);
       if (w.room !== room || this.sock !== sock) return;
       void sock.cmd(`p8b @ ${block.addr} @e:scr.color=0`).then(({ text, err }) => {
         if (!err && w.room === room && this.sock === sock) room.setBlockBytes(text);

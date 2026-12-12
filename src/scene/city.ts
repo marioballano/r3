@@ -4,7 +4,8 @@ import type { Fn } from '../types';
 import { LabelField } from './labels';
 import { STREET_ARCH } from './doorway';
 import { facadeShaders } from '../world/facade.world';
-import type { FacadeRecipe } from '../live/recipe';
+import defaultCity from '../world/city.world';
+import type { CityRecipe, FacadeRecipe } from '../live/recipe';
 
 export interface FacadeAppearance {
   shaders: Pick<FacadeRecipe, 'vertexShader' | 'fragmentShader'>;
@@ -12,6 +13,18 @@ export interface FacadeAppearance {
 }
 
 export const DEFAULT_FACADE: FacadeAppearance = { shaders: facadeShaders, texture: null };
+export const DEFAULT_CITY = defaultCity();
+
+function towerGeometry(taper: number) {
+  const geometry = new THREE.BoxGeometry(1, 1, 1, 1, taper === 1 ? 1 : 2, 1).translate(0, 0.5, 0);
+  if (taper === 1) return geometry;
+  const points = geometry.getAttribute('position');
+  for (let i = 0; i < points.count; i++) {
+    if (points.getY(i) > 0.75) points.setXYZ(i, points.getX(i) * taper, 1, points.getZ(i) * taper);
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
 
 /** Hilbert curve index -> (x, y) on an n x n grid (n power of two). */
 function d2xy(n: number, d: number): [number, number] {
@@ -56,6 +69,8 @@ export class City {
   radius = 60;
   footprintRadius = 0;
   spacing = CELL;
+  layoutRevision = 0;
+  get baseSpacing() { return this.spacing / this.design.spacing; }
   labels: LabelField | null = null;
   private aHi: THREE.InstancedBufferAttribute;
   private aRole: THREE.InstancedBufferAttribute;
@@ -63,13 +78,19 @@ export class City {
   byFn = new Map<number, number>();
   private sorted: Tower[];
   private cells: [number, number][];
+  private labelTowers: Tower[] = [];
+  private entryTower: Tower | null = null;
   private sweepT = -1;
   private growT = 0;
   pillar: THREE.Mesh | null = null;
   maxHeight = 10;
 
   /** Contiguous Hilbert cells (compact blob, address locality), centred on their centroid. */
-  static layout(n: number): [number, number][] {
+  static layout(n: number, pattern = DEFAULT_CITY.layout): [number, number][] {
+    if (pattern === 'rows') {
+      const side = Math.ceil(Math.sqrt(n));
+      return Array.from({ length: n }, (_, i) => [i % side - (side - 1) / 2, Math.floor(i / side) - (side - 1) / 2]);
+    }
     let side = 1;
     while (side * side < Math.max(1, n)) side *= 2;
     const pts: [number, number][] = [];
@@ -86,14 +107,15 @@ export class City {
     return pts.map(([x, y]) => [x - cx, y - cy]);
   }
 
-  static radiusFor(functions: Fn[], minimum = 60): number {
-    const pts = City.layout(functions.filter((f) => !f.imp).length);
+  static radiusFor(functions: Fn[], minimum = 60, design = DEFAULT_CITY): number {
+    const pts = City.layout(functions.filter((f) => !f.imp).length, design.layout);
     let r = minimum;
-    for (const [x, y] of pts) r = Math.max(r, Math.hypot(x, y) * CELL + CELL);
+    for (const [x, y] of pts) r = Math.max(r, (Math.hypot(x, y) + 1) * CELL * design.spacing);
     return r;
   }
 
-  constructor(functions: Fn[], entry: number | null, showLabels = true, appearance = DEFAULT_FACADE) {
+  constructor(functions: Fn[], entry: number | null, showLabels = true, appearance = DEFAULT_FACADE, private design = DEFAULT_CITY) {
+    this.spacing = CELL * design.spacing;
     functions.forEach((fn, i) => {
       if (!fn.imp) this.towers.push({ fn, fnIndex: i, pos: new THREE.Vector3(), height: 1, width: 1, color: new THREE.Color() });
     });
@@ -110,21 +132,19 @@ export class City {
       }
       return ccSorted.length > 1 ? lo / (ccSorted.length - 1) : 0;
     };
-    const cells = this.cells = City.layout(this.towers.length);
+    const cells = this.cells = City.layout(this.towers.length, design.layout);
     this.towers.forEach((t, i) => {
-      t.pos.set(cells[i][0] * CELL, 0, cells[i][1] * CELL);
-      const sz = Math.max(4, t.fn.size);
-      t.height = Math.min(150, 2 + Math.sqrt(sz) * 0.42);
-      t.width = Math.min(CELL * 0.8, 1.6 + Math.log2(1 + t.fn.nbbs) * 0.5);
+      t.pos.set(cells[i][0] * this.spacing, 0, cells[i][1] * this.spacing);
+      t.height = City.height(t.fn, design);
+      t.width = City.width(t.fn, design);
       heat(Math.pow(pct(t.fn.cc), 2.2) * (t.fn.cc > 1 ? 1 : 0.3), t.color);
-      this.footprintRadius = Math.max(this.footprintRadius, t.pos.length() + CELL);
+      this.footprintRadius = Math.max(this.footprintRadius, t.pos.length() + this.spacing);
       this.maxHeight = Math.max(this.maxHeight, t.height);
     });
     this.sorted = [...this.towers];
     this.radius = Math.max(60, this.footprintRadius);
 
-    const geo = new THREE.BoxGeometry(1, 1, 1);
-    geo.translate(0, 0.5, 0);
+    const geo = towerGeometry(design.taper);
     const count = Math.max(1, this.towers.length);
     const aColor = new Float32Array(count * 3);
     const aSize = new Float32Array(count * 3);
@@ -176,11 +196,12 @@ export class City {
     this.group.add(this.mesh);
 
     // labels above the most significant towers
-    const entryT = entry !== null ? this.towerAt(entry) : null;
+    const entryT = this.entryTower = entry !== null ? this.towerAt(entry) : null;
     if (showLabels) {
       const ranked = [...this.towers].sort((a, b) => b.fn.size * (1 + b.fn.indeg) - a.fn.size * (1 + a.fn.indeg));
       const top = ranked.slice(0, 140);
       if (entryT && !top.includes(entryT)) top.push(entryT);
+      this.labelTowers = top;
       this.labels = new LabelField(
         top.map((t) => ({
           text: t.fn.name.replace(/^sym\./, ''),
@@ -262,8 +283,9 @@ export class City {
     this.material.uniforms.uFacadeTextured.value = Number(!!appearance.texture);
   }
 
-  setSpacing(spacing: number) {
-    if (spacing === this.spacing) return false;
+  setSpacing(base: number, force = false) {
+    const spacing = base * this.design.spacing;
+    if (!force && spacing === this.spacing) return false;
     this.spacing = spacing;
     this.footprintRadius = 0;
     const m = new THREE.Matrix4();
@@ -278,11 +300,67 @@ export class City {
     this.mesh.computeBoundingSphere();
     this.mesh.computeBoundingBox();
     this.material.uniforms.uCityR.value = this.radius;
+    const labelPosition = new THREE.Vector3();
+    this.labelTowers.forEach((t, i) => this.labels?.setPosition(i, labelPosition.set(t.pos.x, t.height + 2.4, t.pos.z)));
+    if (this.pillar && this.entryTower) {
+      const tower = this.entryTower;
+      this.pillar.position.set(tower.pos.x, tower.height, tower.pos.z);
+      this.pillar.scale.set(tower.width * 0.45, 900, tower.width * 0.45);
+    }
     return true;
   }
 
   streetPosition(tower: Tower) {
-    return tower.pos.clone().multiplyScalar(WALK_CELL / this.spacing);
+    return tower.pos.clone().multiplyScalar(WALK_CELL / this.baseSpacing);
+  }
+
+  private static width(fn: Fn, design: CityRecipe) {
+    return Math.max(STREET_ARCH.halfWidth * 2 + 0.2, Math.min(CELL * design.spacing * 0.8, (1.6 + Math.log2(1 + fn.nbbs) * 0.5) * design.width));
+  }
+
+  private static height(fn: Fn, design: CityRecipe) {
+    return Math.max(STREET_ARCH.height + 0.15, Math.min(150, 2 + Math.sqrt(Math.max(4, fn.size)) * 0.42) * design.height);
+  }
+
+  prepareDesign(design: CityRecipe) {
+    const cells = design.layout === this.design.layout ? this.cells : City.layout(this.towers.length, design.layout);
+    const widths = this.towers.map(t => City.width(t.fn, design));
+    const heights = this.towers.map(t => City.height(t.fn, design));
+    const geometry = design.taper === this.design.taper ? null : towerGeometry(design.taper);
+    return {
+      position: (fi: number, frac = 0) => {
+        const index = this.byFn.get(fi);
+        if (index === undefined) return null;
+        const [x, z] = cells[index];
+        return new THREE.Vector3(x * CELL * design.spacing, Math.max(0.4, heights[index] * (1 - frac * 0.97)), z * CELL * design.spacing);
+      },
+      discard() { geometry?.dispose(); },
+      commit: () => {
+        const base = this.baseSpacing;
+        this.design = design;
+        this.cells = cells;
+        const old = this.mesh.geometry;
+        if (geometry) {
+          for (const name of ['aColor', 'aSize', 'aSeed', 'aHi', 'aRole']) geometry.setAttribute(name, old.getAttribute(name));
+          this.mesh.geometry = geometry;
+          old.dispose();
+        }
+        const sizes = this.mesh.geometry.getAttribute('aSize');
+        this.maxHeight = 10;
+        this.towers.forEach((tower, i) => {
+          tower.width = widths[i];
+          tower.height = heights[i];
+          sizes.setXYZ(i, tower.width, tower.height, tower.width);
+          this.maxHeight = Math.max(this.maxHeight, tower.height);
+        });
+        sizes.needsUpdate = true;
+        this.setSpacing(base, true);
+        const seed = this.mesh.geometry.getAttribute('aSeed');
+        this.towers.forEach((t, i) => seed.setY(i, t.pos.length() / this.radius));
+        seed.needsUpdate = true;
+        this.layoutRevision++;
+      },
+    };
   }
 
   /** Tower containing (or nearest below) a virtual address. */
