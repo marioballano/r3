@@ -35,6 +35,7 @@ const WALK_STEP = 0.13;
 const EYE_PX = 1400;
 /** display refresh rate to ask for (Quest 3 runs at 72 Hz unless a page asks otherwise) */
 const TARGET_HZ = 90;
+const TURN_RATE = THREE.MathUtils.degToRad(100);
 
 export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
@@ -56,7 +57,6 @@ interface Hand {
   aim: THREE.Ray;
   aiming: boolean;
   pressed: boolean[];
-  snapArmed: boolean;
   flickArmed: boolean;
 }
 
@@ -89,7 +89,7 @@ const yawToward = (d: THREE.Vector3) => Math.atan2(-d.x, -d.z);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 function comfortSphere() {
-  // head-locked: a peripheral vignette during flights, and a full blink for snap turns
+  // head-locked: a peripheral vignette during movement and a blink for automatic re-aims
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthTest: false,
@@ -166,6 +166,7 @@ export class XRMode {
   private vel = new THREE.Vector3();
   /** fade back in after a teleport (uBlink) */
   private fade = 0;
+  private turnRate = 0;
   /** walk mode: last frame's eye, so stick and physical head motion both go through the walk collisions */
   private lastEye: THREE.Vector3 | null = null;
   private bar: HTMLElement | null = null;
@@ -196,7 +197,7 @@ export class XRMode {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
-      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pressed: [], snapArmed: true, flickArmed: true };
+      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pressed: [], flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
       hand.laser.name = `xr-laser-${i}`;
@@ -329,6 +330,7 @@ export class XRMode {
     this.renderer.setClearAlpha(1);
     this.lastEye = null;
     this.fade = 0;
+    this.turnRate = 0;
     this.comfort.material.uniforms.uBlink.value = 0;
     const cam = engine.camera;
     const fwd = cam.getWorldDirection(new THREE.Vector3());
@@ -459,6 +461,7 @@ export class XRMode {
     // walk mode re-enables the orbit controls when it ends; in a headset they stay off
     if (this.engine.controls.enabled) this.engine.controls.enabled = false;
     this.updateBlink(dt);
+    this.smoothTurn(dt);
     this.locomotion(dt);
     this.rig.updateMatrixWorld(true);
     // the virtual camera follows the head, except while a flight is driving it
@@ -486,7 +489,9 @@ export class XRMode {
       this.rig.updateMatrixWorld(true);
       if (!this.world.rig.flying) this.follow = false;
     }
-    this.vig += ((this.follow || this.world.transitioning ? 1 : this.vel.length() > 0.5 * SPEED[this.scaleMode] * this.S ? 0.6 : 0) - this.vig) * Math.min(1, dt * 6);
+    const moving = this.vel.length() > 0.5 * SPEED[this.scaleMode] * this.S;
+    const vignette = this.follow || this.world.transitioning ? 1 : Math.max(moving ? 0.6 : 0, Math.abs(this.turnRate) / TURN_RATE * 0.65);
+    this.vig += (vignette - this.vig) * Math.min(1, dt * 6);
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
     // WristOS: glance, pokes with the right index fingertip, screen refresh
     const right = this.hands.find((h) => h.source?.handedness === 'right');
@@ -578,6 +583,20 @@ export class XRMode {
 
   private side(hand: 'left' | 'right') {
     return this.hands.findIndex((h) => h.source?.handedness === hand && h.source.gamepad);
+  }
+
+  private smoothTurn(dt: number) {
+    const gp = this.gamepad(this.side('right'));
+    const flow = this.world.view === 'function' && gp?.buttons[1]?.pressed;
+    if (!gp || flow || this.blink || this.follow || this.world.transitioning || this.world.rig.walkBlocked) {
+      this.turnRate = 0;
+      return;
+    }
+    const x = this.stick(gp).x;
+    const input = Math.max(0, Math.abs(x) - 0.2) / 0.8;
+    const target = -Math.sign(x) * TURN_RATE * input ** 1.4;
+    this.turnRate = THREE.MathUtils.lerp(this.turnRate, target, 1 - Math.exp(-dt * 16));
+    if (Math.abs(this.turnRate) > 0.002) this.place(this.headWorld(), this.headYaw() + this.turnRate * dt);
   }
 
   private locomotion(dt: number) {
@@ -722,14 +741,7 @@ export class XRMode {
           hand.flickArmed = false;
           this.app.key(Math.abs(s.x) > Math.abs(s.y) ? (s.x > 0 ? 'ArrowRight' : 'ArrowLeft') : s.y > 0 ? 'ArrowDown' : 'ArrowUp');
         }
-      } else {
-        // snap turn
-        if (Math.abs(s.x) < 0.3) hand.snapArmed = true;
-        else if (Math.abs(s.x) > 0.75 && hand.snapArmed && !this.blink) {
-          hand.snapArmed = false;
-          this.blink = { t: 0, turn: -Math.sign(s.x) * (Math.PI / 6), done: false };
-        }
-      }
+      } else hand.flickArmed = true;
     }
     if (L >= 0) {
       if (this.edge(L, 4)) this.app.key('c'); // X: constellation
