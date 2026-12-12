@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { LiveFacade } from '../live/facade';
 import { LiveScenery } from '../live/scenery';
 import { LiveProps } from '../live/props';
-import type { CityRecipe, PreparedWorld } from '../live/recipe';
+import { equalShaders, readShaders, validateGraphShader } from '../live/shader-recipe';
+import type { CityRecipe, PreparedWorld, RoomRecipe } from '../live/recipe';
+import { panelShaders } from '../world/control-flow.world';
+import { nodeShaders } from '../world/constellation.world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import gsap from 'gsap';
 import type { Engine } from './engine';
@@ -14,7 +17,7 @@ import { FuncView } from './funcview';
 import { FocusLayer } from './focus';
 import { Constellation } from './constellation';
 import { CameraRig } from './camera';
-import { BlockRoom, EYE_HEIGHT, ROOM_ARCH, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
+import { BlockRoom, DEFAULT_ROOMS, EYE_HEIGHT, ROOM_ARCH, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
 import { DoorNames } from './doornames';
 import { LabelField } from './labels';
 import { doorFrameGeometry, archHalfWidthAt, STREET_ARCH, type DoorOpening } from './doorway';
@@ -74,6 +77,7 @@ export interface WorldEvents {
   previewTower?: (tower: Tower) => void;
   previewStrings?: (tower: Tower) => Promise<void>;
   roomExit?: (exit: RoomExit) => void;
+  roomChanged?: (room: BlockRoom) => void;
   walkHint?: (tower: Tower | null, exit?: RoomExit) => void;
   /** walk's cursor: captured (crosshair), free and waiting for a click, or neither */
   look?: (state: LookState) => void;
@@ -111,6 +115,9 @@ export class World {
   private cityGroup = new THREE.Group();
   private facadeStyle: LiveFacade;
   private cityDesign = DEFAULT_CITY;
+  roomDesign = DEFAULT_ROOMS;
+  private panelShaders = panelShaders;
+  private nodeShaders = nodeShaders;
   private nearbyCities: { data: NearbyCity; city: City }[] = [];
   private cityDistricts: CityDistrict[] = [];
   private activeCityFd?: number;
@@ -493,7 +500,7 @@ export class World {
 
   showEntranceVista(tower: Tower, plan: InteriorPlan, model: Model, readSummary: (addr: number) => Promise<string>) {
     if (tower !== this.previewedTower || this.entranceVista || this.view !== 'city' || this.rig.mode !== 'walk') return false;
-    this.clipEntrance(tower, new BlockRoom(plan, plan.entry, model, '', null, readSummary));
+    this.clipEntrance(tower, new BlockRoom(plan, plan.entry, model, '', null, readSummary, this.roomDesign));
     return true;
   }
 
@@ -724,6 +731,12 @@ export class World {
         else if (id === 'city') {
           const change = await this.prepareCityDesign(value, signal);
           if (change) staged.push(change);
+        } else if (id === 'rooms') {
+          const change = this.prepareRoomDesign(value);
+          if (change) staged.push(change);
+        } else if (id === 'control-flow' || id === 'constellation') {
+          const change = await this.prepareGraphDesign(id, value, signal);
+          if (change) staged.push(change);
         }
         else if (['sky', 'ground', 'motes', 'rain'].includes(id)) {
           const change = await this.scenery.prepare(id, value, signal);
@@ -739,6 +752,66 @@ export class World {
       valid: () => staged.every(change => change.valid?.() !== false),
       ready: () => staged.every(change => change.ready?.() !== false),
       commit() { for (const change of staged) change.commit(); }, discard,
+    };
+  }
+
+  private async prepareGraphDesign(id: 'control-flow' | 'constellation', value: unknown, signal: AbortSignal): Promise<PreparedWorld | undefined> {
+    const panels = id === 'control-flow';
+    const shaders = readShaders(value ?? (panels ? panelShaders : nodeShaders));
+    if (equalShaders(shaders, panels ? this.panelShaders : this.nodeShaders)) return;
+    const { func, constel } = this;
+    await validateGraphShader(this.engine, shaders, !panels, signal);
+    if (panels ? this.func !== func : this.constel !== constel) {
+      return { valid: () => false, commit() {}, discard() {} };
+    }
+    const update = panels ? func?.stagePanelShaders(shaders) : constel?.stageNodeShaders(shaders);
+    return {
+      valid: () => panels ? this.func === func : this.constel === constel,
+      discard() { update?.discard(); },
+      commit: () => {
+        if (panels) this.panelShaders = shaders;
+        else this.nodeShaders = shaders;
+        update?.commit();
+      },
+    };
+  }
+
+  private prepareRoomDesign(value: unknown): PreparedWorld | undefined {
+    const design = (value === null ? DEFAULT_ROOMS : value) as RoomRecipe;
+    const color = (n: number) => Number.isInteger(n) && n >= 0 && n <= 0xffffff;
+    if (!design || ![design.wall, design.floor, design.ceiling, design.trim, design.grid].every(color) || !(
+      [design.halfWidth, design.height, design.corridorWidth, design.corridorHeight].every(Number.isFinite) &&
+      design.halfWidth >= 4 && design.halfWidth <= 20 && design.height >= 4.2 && design.height <= 5.8 &&
+      design.corridorWidth >= 1.4 && design.corridorWidth <= 4 && design.corridorHeight >= 2.4 && design.corridorHeight <= 4
+    )) throw new Error('Invalid room or corridor dimensions or colors');
+    const before = this.roomDesign;
+    if ((Object.keys(DEFAULT_ROOMS) as (keyof RoomRecipe)[]).every(key => design[key] === before[key])) return;
+    const old = this.room;
+    const next = old?.redesign(design);
+    return {
+      valid: () => this.room === old,
+      ready: () => !this.transitioning && !this.rig.flying && !this.passage && !this.rig.walkBlocked,
+      discard() { next?.dispose(); },
+      commit: () => {
+        this.roomDesign = design;
+        this.clearEntranceVista();
+        if (!old || !next) return;
+        next.takeState(old);
+        this.room = next;
+        this.doorway = null;
+        this.clearRoomCorridors();
+        this.addRoomCorridors(next);
+        this.engine.scene.add(next.group);
+        old.group.removeFromParent();
+        old.dispose();
+        if (this.view === 'interior') {
+          const eye = this.engine.camera.position;
+          const safe = eye.clone();
+          next.collide(safe);
+          if (safe.distanceToSquared(eye) > 0) this.rig.translate(safe.sub(eye));
+        }
+        this.ev.roomChanged?.(next);
+      },
     };
   }
 
@@ -1412,7 +1485,7 @@ export class World {
       const start = this.roomEnd(room, exit);
       if (isDirectPassage(start, end)) continue;
       const style = returnDoor ?? exit;
-      const route = new WalkPassage(start, end, style.color, style.slide, style.elevator, !!returnDoor);
+      const route = new WalkPassage(start, end, style.color, style.slide, style.elevator, !!returnDoor, this.roomDesign);
       const base = start.eye.clone();
       base.y -= start.radius ?? EYE_HEIGHT;
       const sightline = new DoorSightline(base, start.outward, start.radius ?? start.opening.halfWidth,
@@ -1542,7 +1615,7 @@ export class World {
     const room = this.room;
     if (!room || this.mapReturn) return;
     const frame = this.mapReturn = this.cameraFrame();
-    const fv = new FuncView(room.plan.graph);
+    const fv = new FuncView(room.plan.graph, this.panelShaders);
     await fv.ready;
     if (this.room !== room || this.mapReturn !== frame) {
       fv.dispose();
@@ -1622,7 +1695,7 @@ export class World {
     this.stopTour();
     this.rememberCity();
     this.stopWalking();
-    const fv = new FuncView(graph);
+    const fv = new FuncView(graph, this.panelShaders);
     await this.warp(async () => {
       await fv.ready;
       if (this.func) {
@@ -1649,7 +1722,7 @@ export class World {
     }
     await this.warp(async () => {
       if (!this.constel) {
-        this.constel = new Constellation(this.model!);
+        this.constel = new Constellation(this.model!, this.nodeShaders);
         this.engine.scene.add(this.constel.group);
       }
       this.showOnly('constellation');

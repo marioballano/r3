@@ -169,7 +169,32 @@ try {
         w.city.layoutRevision === b.layout + 1 && w.city.mesh.geometry !== b.streetMesh && w.arcs.mesh === b.arcMesh;
     })()`), 'City layout moved the room and preserved the local viewpoint');
     await writeFile(city, citySource);
-    await next(revision);
+    revision = await next(revision);
+
+    const rooms = path.join(directory, 'rooms.world.ts');
+    const roomsSource = await readFile(rooms, 'utf8');
+    await page.evaluate(`Object.assign(__liveBefore, { room: ${app}.world.room, eye: ${app}.world.engine.camera.position.clone() })`);
+    await writeFile(rooms, roomsSource.replace('height: 4.7', 'height: 5.2').replace('wall: 0x252d45', 'wall: 0x905060').replace('corridorWidth: 1.8', 'corridorWidth: 2.4'));
+    revision = await next(revision);
+    assert.ok(await page.evaluate(`(() => {
+      const w = ${app}.world, r = w.room, b = __liveBefore;
+      return r !== b.room && r.plan === b.room.plan && r.block === b.room.block && r.wall.color.getHex() === 0x905060 &&
+        w.engine.camera.position.distanceTo(b.eye) < 0.1 && w.roomDesign.corridorWidth === 2.4;
+    })()`), 'Room styling preserved its block, floor, and viewpoint');
+
+    await page.evaluate(`${app}.world.openRoomMap()`);
+    const graph = path.join(directory, 'control-flow.world.ts');
+    const graphSource = await readFile(graph, 'utf8');
+    await page.evaluate(`Object.assign(__liveBefore, { map: ${app}.world.func, panelMaterial: ${app}.world.func.panels[0].mat })`);
+    const graphEdit = graphSource.replace('bg + text + uAccent', 'bg + text * vec3(0.8, 1.0, 0.8) + uAccent');
+    assert.notEqual(graphEdit, graphSource);
+    await writeFile(graph, graphEdit);
+    revision = await next(revision);
+    assert.ok(await page.evaluate(`(() => {
+      const w = ${app}.world, b = __liveBefore, panel = w.func.panels[0];
+      return w.roomMap && w.func === b.map && panel.mat !== b.panelMaterial && panel.mat.uniforms === b.panelMaterial.uniforms;
+    })()`), 'The building map reused its graph and navigation state');
+    await page.evaluate(`${app}.world.closeRoomMap()`);
     await page.evaluate(`(async () => { const a = ${app}; await a.sock.cmd('s ' + __liveBefore.seek); })()`);
     assert.equal(r2Process(), pid);
     assert.equal(await page.evaluate(`(async () => {
@@ -181,7 +206,7 @@ try {
         && flag.seek === b.seek && flag.text.includes('r3_live_fixture');
     })()`), true);
     assert.deepEqual(errors, []);
-    console.log(`Facade, scenery, props and city layout edits preserved WebXR and radare2. Resource counts settled after ${cycles} swaps.`);
+    console.log(`Facade, scenery, props, city, rooms and graph edits preserved WebXR and radare2. Resource counts settled after ${cycles} swaps.`);
   } catch (error) {
     console.error(log);
     console.error(await page.evaluate(`(() => {

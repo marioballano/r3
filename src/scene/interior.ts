@@ -6,10 +6,12 @@ import { EDGE_COLORS, opColor } from './funcview';
 import { textTexture } from './labels';
 import { doorFrameGeometry, archHalfWidthAt, STREET_ARCH, wallAboveArch, type DoorOpening } from './doorway';
 import { addByteRain } from './byterain';
+import defaultRooms from '../world/rooms.world';
+import type { RoomRecipe } from '../live/recipe';
 
 export const EYE_HEIGHT = 1.55;
 export const WALK_RADIUS = 0.32;
-const ROOM_HEIGHT = 4.7;
+export const DEFAULT_ROOMS = defaultRooms();
 const FLOOR_HEIGHT = 6;
 export const DOOR_WIDTH = 1.8;
 export const DOOR_HEIGHT = 2.65;
@@ -267,9 +269,10 @@ export class BlockRoom {
   private loadingLabel = false;
   private disposed = false;
   private unit = new THREE.BoxGeometry(1, 1, 1);
-  private wall = new THREE.MeshBasicMaterial({ color: 0x252d45 });
+  private wall: THREE.MeshBasicMaterial;
   private wallBytes: THREE.DataTexture | null = null;
-  private trim = new THREE.MeshBasicMaterial({ color: 0x3c4870 });
+  private dump = '';
+  private trim: THREE.MeshBasicMaterial;
   private page = 0;
   private callIndex = -1;
   private exitIndex = -1;
@@ -279,9 +282,12 @@ export class BlockRoom {
     readonly block: Block,
     private model: Model,
     summary: string,
-    back: RoomDestination | null,
+    private back: RoomDestination | null,
     private readSummary: (addr: number) => Promise<string>,
+    private design: RoomRecipe = DEFAULT_ROOMS,
   ) {
+    this.wall = new THREE.MeshBasicMaterial({ color: design.wall });
+    this.trim = new THREE.MeshBasicMaterial({ color: design.trim });
     this.floor = plan.floor(block.addr);
     this.group.position.copy(plan.position(block.addr));
     const edges = plan.outgoing(block.addr);
@@ -291,7 +297,7 @@ export class BlockRoom {
     const panels = Math.ceil(disasm.length / 20);
     this.zeroGravity = edges.length > 2;
     this.halfDepth = plan.halfDepth(block.addr);
-    this.halfWidth = this.zeroGravity ? this.halfDepth : Math.max(5.4, doors.length * DOOR_SPACING / 2 + 1.2);
+    this.halfWidth = this.zeroGravity ? this.halfDepth : Math.max(design.halfWidth, doors.length * DOOR_SPACING / 2 + 1.2);
     const label = (edge: Edge) => edge.kind === 'case' ? caseLabel(edge.value!) : edge.kind === 'jump' ? 'TRUE' : edge.kind === 'fail' ? 'FALSE' : 'NEXT';
     if (this.zeroGravity) {
       const columns = matrixColumns(edges.length);
@@ -305,9 +311,9 @@ export class BlockRoom {
         this.addExit(edge, label(edge), x, z, 0, -1, plan.floor(edge.to) - this.floor, this.destination(edge), null, y + EYE_HEIGHT);
       });
     } else {
-      this.box(this.halfWidth * 2, 0.24, this.halfDepth * 2, 0, -0.101, 0, new THREE.MeshBasicMaterial({ color: 0x111b2d }));
-      this.box(this.halfWidth * 2, 0.22, this.halfDepth * 2, 0, ROOM_HEIGHT, 0, new THREE.MeshBasicMaterial({ color: 0x0b0e1e }));
-      this.box(0.18, ROOM_HEIGHT, this.halfDepth * 2, -this.halfWidth, ROOM_HEIGHT / 2, 0, this.wall);
+      this.box(this.halfWidth * 2, 0.24, this.halfDepth * 2, 0, -0.101, 0, new THREE.MeshBasicMaterial({ color: design.floor }));
+      this.box(this.halfWidth * 2, 0.22, this.halfDepth * 2, 0, this.design.height, 0, new THREE.MeshBasicMaterial({ color: design.ceiling }));
+      this.box(0.18, this.design.height, this.halfDepth * 2, -this.halfWidth, this.design.height / 2, 0, this.wall);
       this.addFloorGrid();
 
       doors.forEach((edge, i) => {
@@ -340,11 +346,11 @@ export class BlockRoom {
       this.wallWithDoors(0, 1);
       for (const x of [-this.halfWidth + 0.22, this.halfWidth - 0.22]) {
         this.box(0.08, 0.025, this.halfDepth * 2 - 0.25, x, 0.013, 0, this.trim);
-        this.box(0.15, 0.055, this.halfDepth * 2 - 0.35, x, ROOM_HEIGHT - 0.16, 0, this.trim);
+        this.box(0.15, 0.055, this.halfDepth * 2 - 0.35, x, this.design.height - 0.16, 0, this.trim);
       }
       const ceiling = new THREE.MeshBasicMaterial({ color: 0x2c4b80 });
       for (const x of [-1.75, 1.75]) {
-        this.box(0.055, 0.025, this.halfDepth * 2 - 0.25, x, ROOM_HEIGHT - 0.12, 0, ceiling);
+        this.box(0.055, 0.025, this.halfDepth * 2 - 0.25, x, this.design.height - 0.12, 0, ceiling);
       }
     }
     for (let i = 0; i < panels; i++) {
@@ -381,7 +387,7 @@ export class BlockRoom {
     for (let i = -Math.floor(z); i < z; i += 1) points.push(-x, 0.026, i, x, 0.026, i);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
-    this.group.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x273755 })));
+    this.group.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: this.design.grid })));
   }
 
   private box(w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.MeshBasicMaterial) {
@@ -471,10 +477,10 @@ export class BlockRoom {
     for (const exit of this.exits.filter((e) => e.nx === nx && e.nz === nz)) {
       const center = nx ? exit.z : exit.x;
       const { halfWidth, height } = exit.opening;
-      put(start, center - halfWidth, 0, ROOM_HEIGHT);
-      if (exit.edge) put(center - halfWidth, center + halfWidth, height, ROOM_HEIGHT);
+      put(start, center - halfWidth, 0, this.design.height);
+      if (exit.edge) put(center - halfWidth, center + halfWidth, height, this.design.height);
       else {
-        const lintel = new THREE.Mesh(wallAboveArch(halfWidth, height, ROOM_HEIGHT), this.wall);
+        const lintel = new THREE.Mesh(wallAboveArch(halfWidth, height, this.design.height), this.wall);
         lintel.name = 'Wall above door arch';
         lintel.position.set(exit.x, 0, exit.z);
         lintel.rotation.y = Math.atan2(-nx, -nz);
@@ -482,7 +488,7 @@ export class BlockRoom {
       }
       start = center + halfWidth;
     }
-    put(start, span, 0, ROOM_HEIGHT);
+    put(start, span, 0, this.design.height);
     this.box(nx ? 0.08 : span * 2, 0.055, nx ? span * 2 : 0.08, nx ? wall : 0, 3.59, nx ? 0 : wall, this.trim);
   }
 
@@ -518,8 +524,26 @@ export class BlockRoom {
 
   setBlockBytes(dump: string) {
     if (this.disposed || this.wallBytes) return;
+    this.dump = dump;
     this.wallBytes = addByteRain(this.wall, dump, this.group.position, new THREE.Vector2(this.halfWidth, this.halfDepth),
       this.zeroGravity ? this.halfDepth : 0);
+  }
+
+  redesign(design: RoomRecipe) {
+    const room = new BlockRoom(this.plan, this.block, this.model, this.summary ?? '', this.back, this.readSummary, design);
+    room.takeState(this);
+    return room;
+  }
+
+  takeState(previous: BlockRoom) {
+    this.group.position.copy(previous.group.position);
+    this.group.visible = previous.group.visible;
+    this.setSummary(previous.summary ?? '');
+    if (previous.dump) this.setBlockBytes(previous.dump);
+    const redraw = this.callIndex !== previous.callIndex || this.page !== previous.page;
+    this.callIndex = previous.callIndex;
+    this.exitIndex = previous.exitIndex;
+    if (redraw) this.showPage(previous.page);
   }
 
   setSummary(text: string) {

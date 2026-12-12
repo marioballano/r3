@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { DOOR_HEIGHT, DOOR_WIDTH, EYE_HEIGHT, LiftDoors, WALK_RADIUS } from './interior';
+import { DEFAULT_ROOMS, EYE_HEIGHT, LiftDoors, WALK_RADIUS } from './interior';
+import type { RoomRecipe } from '../live/recipe';
 import type { DoorOpening } from './doorway';
 
 export interface PassageEnd {
@@ -9,8 +10,6 @@ export interface PassageEnd {
   radius?: number;
 }
 
-const HALF_WIDTH = DOOR_WIDTH / 2;
-const HEIGHT = DOOR_HEIGHT;
 
 export function isDirectPassage(start: PassageEnd, end: PassageEnd) {
   return start.eye.distanceToSquared(end.eye) < 0.01;
@@ -53,7 +52,7 @@ function corridorGeometry(positions: number[]) {
   return geometry;
 }
 
-function corridorShell(path: THREE.Vector3[], start: PassageEnd, end: PassageEnd, color: THREE.Color, sampleLength: number) {
+function corridorShell(path: THREE.Vector3[], start: PassageEnd, end: PassageEnd, color: THREE.Color, sampleLength: number, style: RoomRecipe) {
   const positions: number[] = [];
   const heights: number[] = [];
   const indices: number[] = [];
@@ -73,8 +72,8 @@ function corridorShell(path: THREE.Vector3[], start: PassageEnd, end: PassageEnd
     // Let the shell meet the full aperture behind the trim, then blend into the regular tunnel.
     const doorWidth = door.radius ?? door.opening.halfWidth;
     const doorHeight = door.radius ? EYE_HEIGHT + door.radius : door.opening.height;
-    const halfWidth = THREE.MathUtils.lerp(HALF_WIDTH, doorWidth + 0.035, blend);
-    const height = THREE.MathUtils.lerp(HEIGHT, doorHeight + 0.035, blend);
+    const halfWidth = THREE.MathUtils.lerp(style.corridorWidth / 2, doorWidth + 0.035, blend);
+    const height = THREE.MathUtils.lerp(style.corridorHeight, doorHeight + 0.035, blend);
     const curve = door.opening.arched ? doorWidth * blend : 0;
     const vertex = (across: number, rise: number) => {
       positions.push(point.x - tangent.z * across, point.y - EYE_HEIGHT + rise, point.z + tangent.x * across);
@@ -125,14 +124,14 @@ export class WalkPassage {
   private clipping: THREE.Plane[] | null = null;
 
   constructor(readonly start: PassageEnd, readonly end: PassageEnd, color: THREE.Color, slide: boolean, elevator: boolean,
-    readonly reverse: boolean) {
+    readonly reverse: boolean, private style: RoomRecipe = DEFAULT_ROOMS) {
     this.group.name = 'Walk passage';
     const { points, length, samplesPerUnit } = passagePath(start, end, slide, reverse);
     this.path = points;
     this.length = length;
     this.samplesPerUnit = samplesPerUnit;
     const forwardPath = reverse ? points.slice().reverse() : points;
-    this.group.add(corridorShell(forwardPath, reverse ? end : start, reverse ? start : end, color, 1 / samplesPerUnit));
+    this.group.add(corridorShell(forwardPath, reverse ? end : start, reverse ? start : end, color, 1 / samplesPerUnit, style));
     this.addChevrons(forwardPath);
     if (elevator) {
       this.lifts = [this.lift(start, color), this.lift(end, color)];
@@ -232,7 +231,7 @@ export class WalkPassage {
     const offset = new THREE.Vector3(pos.x - center.x, 0, pos.z - center.z);
     const forward = endpoint ? Math.min(0, offset.dot(endpoint.outward)) : 0;
     if (endpoint) offset.addScaledVector(endpoint.outward, -forward);
-    const width = HALF_WIDTH - WALK_RADIUS;
+    const width = this.style.corridorWidth / 2 - WALK_RADIUS;
     if (offset.lengthSq() > width * width) offset.setLength(width);
     if (endpoint) offset.addScaledVector(endpoint.outward, forward);
     pos.x = center.x + offset.x;

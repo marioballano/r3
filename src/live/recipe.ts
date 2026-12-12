@@ -37,6 +37,18 @@ export interface CityRecipe {
   taper: number;
 }
 
+export interface RoomRecipe {
+  halfWidth: number;
+  height: number;
+  wall: number;
+  floor: number;
+  ceiling: number;
+  trim: number;
+  grid: number;
+  corridorWidth: number;
+  corridorHeight: number;
+}
+
 export interface PreparedWorld {
   ready?(): boolean;
   valid?(): boolean;

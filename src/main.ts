@@ -270,6 +270,7 @@ class App {
       previewTower: (tower) => this.previewTower(tower),
       previewStrings: (tower) => this.previewStrings(tower),
       roomExit: (exit) => this.takeRoomExit(exit),
+      roomChanged: room => this.roomMapSidebar.show(this.world.view === 'interior' ? room : null),
       enterCity: city => {
         if (!this.ready || this.busy || this.shell.isOpen) return false;
         void this.exclusive(() => this.rotateCity(city));
@@ -820,7 +821,7 @@ class App {
       const room = entrance ?? new BlockRoom(plan, block, m, summary, backPlan && backBlock ? {
         plan: backPlan, block: backBlock, doorway: back?.doorway,
       } : null,
-        (addr) => this.readRoomSummary(sock, addr));
+        (addr) => this.readRoomSummary(sock, addr), w.roomDesign);
       const pose = arrival?.pose;
       const at = room.group.position;
       await w.enterRoom(room, motion, exit, pose ? {
@@ -828,10 +829,12 @@ class App {
       } : arrival);
       if (w.room !== room || this.sock !== sock) return;
       void sock.cmd(`p8b @ ${block.addr} @e:scr.color=0`).then(({ text, err }) => {
-        if (!err && w.room === room && this.sock === sock) room.setBlockBytes(text);
+        const liveRoom = w.room;
+        if (!err && liveRoom?.plan === plan && liveRoom.block === block && this.sock === sock) liveRoom.setBlockBytes(text);
       }).catch(() => {});
       if (walking) void summaryPending.then((text) => {
-        if (w.room === room && this.sock === sock) room.setSummary(text);
+        const liveRoom = w.room;
+        if (liveRoom?.plan === plan && liveRoom.block === block && this.sock === sock) liveRoom.setSummary(text);
       });
       this.roomTrail = trail;
       this.sel = fi;
