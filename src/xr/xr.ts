@@ -41,6 +41,7 @@ const EYE_PX = 1400;
 /** display refresh rate to ask for (Quest 3 runs at 72 Hz unless a page asks otherwise) */
 const TARGET_HZ = 90;
 const TURN_RATE = THREE.MathUtils.degToRad(100);
+const SWIM_TURN_RATE = THREE.MathUtils.degToRad(75);
 
 export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
@@ -527,7 +528,8 @@ export class XRMode {
       if (!this.world.rig.flying) this.follow = false;
     }
     const moving = this.vel.length() > 0.5 * SPEED[this.scaleMode] * this.S;
-    const vignette = this.follow || this.world.transitioning ? 1 : Math.max(moving ? 0.6 : 0, Math.abs(this.turnRate) / TURN_RATE * 0.65);
+    const turn = Math.max(Math.abs(this.turnRate) / TURN_RATE, Math.abs(this.swim.turn) * SWIM_TURN_RATE / TURN_RATE);
+    const vignette = this.follow || this.world.transitioning ? 1 : Math.max(moving ? 0.6 : 0, turn * 0.65);
     this.vig += (vignette - this.vig) * Math.min(1, dt * 6);
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
     // WristOS: glance, pokes with the right index fingertip, screen refresh
@@ -680,8 +682,11 @@ export class XRMode {
       this.swim.reset();
       return this.swim.velocity;
     }
-    return this.swim.update(dt, this.swimWrist('left'), this.swimWrist('right'), this.headLocalQ, planar)
-      .applyQuaternion(this.rig.quaternion).multiplyScalar(speed);
+    const velocity = this.swim.update(dt, this.swimWrist('left'), this.swimWrist('right'), this.headLocalQ, planar);
+    if (Math.abs(this.turnRate) <= 0.002 && Math.abs(this.swim.turn) > 0.005) {
+      this.place(this.headWorld(), this.headYaw() + this.swim.turn * SWIM_TURN_RATE * dt);
+    }
+    return velocity.applyQuaternion(this.rig.quaternion).multiplyScalar(speed);
   }
 
   private locomotion(dt: number) {

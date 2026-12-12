@@ -245,6 +245,7 @@ face buttons.
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
 | Pinch thumb to middle finger on both hands and pull both arms back | Swim forward. Reach forward to reset the stroke, then pull again. Look where you want to go. |
+| Keep both swim pinches, pull one arm back and reach with the other | Turn toward the hand you pull back. |
 | Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
 | Touch a building, wall or Clippy | Get a visual and audio response. Touch Clippy to talk or send the question. |
 
