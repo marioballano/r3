@@ -67,6 +67,8 @@ export class WristOS {
   pinned = false;
   tab = 0;
   get inSourceTab() { return this.tab === TABS.length; }
+  get inTerminalTab() { return TABS[this.tab]?.name === 'TERM'; }
+  get tabCount() { return this.ctx().live ? LIVE_TABS.length : TABS.length; }
   private cursor = 0;
   private selKey = '';
   private labels: KeyLabels | null = null;
@@ -106,6 +108,15 @@ export class WristOS {
     this.dirty = true;
   }
 
+  unmount() {
+    this.screen.mesh.removeFromParent();
+    this.beam.removeFromParent();
+    this.setKeypad(null);
+    this.bright = 0;
+    this.ray(null);
+    this.dirty = true;
+  }
+
   /** The left glove (its root carries the key layout) gets labels and becomes pokeable; null when it goes. */
   setKeypad(glove: THREE.Object3D | null) {
     this.labels?.dispose();
@@ -128,8 +139,9 @@ export class WristOS {
    * (world), if a glove is on the right hand.
    */
   update(dt: number, eye: THREE.Vector3, tip: THREE.Vector3 | null) {
-    this.frame++;
     const m = this.screen.mesh;
+    if (!m.parent) return;
+    this.frame++;
     // glance: the screen faces the eyes
     m.updateWorldMatrix(true, false);
     m.getWorldPosition(tmpV);
@@ -234,7 +246,7 @@ export class WristOS {
       }
       k++;
     }
-    const footer = items.length ? `◀▶ tab  ▲▼ move  A open  1-9 pick  ${pages > 1 ? `0 page ${page + 1}/${pages}` : ''}` : '◀▶ tab   B status   « » history   PROG pin';
+    const footer = this.inTerminalTab ? 'Touch keys or use a paired keyboard' : items.length ? `◀▶ tab  ▲▼ move  A open  1-9 pick  ${pages > 1 ? `0 page ${page + 1}/${pages}` : ''}` : '◀▶ tab   B status   « » history   PROG pin';
     const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover: this.hover };
     const key = JSON.stringify(frame) + (this.pinned ? 'P' : '');
     if (key !== this.drawn) {
@@ -270,7 +282,7 @@ export class WristOS {
 
   private setTab(i: number) {
     const live = this.ctx().live;
-    const count = live ? LIVE_TABS.length : TABS.length;
+    const count = this.tabCount;
     this.tab = (i + count) % count;
     if (live && !this.inSourceTab) live.source.editing = false;
     this.cursor = 0;
@@ -323,6 +335,7 @@ export class WristOS {
   private activateRegion(h: string | null) {
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
+    else if (h?.startsWith('term:')) this.ctx().terminal.press(h.slice(5));
     else if (h?.startsWith('page:')) {
       const pages = Math.ceil(this.items.length / PAGE);
       const page = Math.floor(this.cursor / PAGE);

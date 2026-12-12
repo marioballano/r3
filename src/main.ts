@@ -138,6 +138,7 @@ class App {
     this.xr = new XRMode(this.world, {
       key: (key) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
       status: () => ({ sel: this.sel, seek: this.seek, depth: this.depth, ready: this.ready }),
+      command: (command, write, cols) => this.dispatch(command, write, cols),
       clippy: () => this.clippy ?? null,
       live: () => this.live && this.liveSource ? { world: this.live, source: this.liveSource } : null,
       // WristOS
@@ -154,6 +155,16 @@ class App {
         })),
       back: () => this.back(),
       forward: () => this.forward(),
+    });
+    window.addEventListener('keydown', event => {
+      if (!event.isTrusted || !this.ready || !this.world.engine.presenting || !this.xr.os.inTerminalTab || !this.xr.terminal.key(event)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+    window.addEventListener('paste', event => {
+      if (!this.ready || !this.world.engine.presenting || !this.xr.os.inTerminalTab) return;
+      const text = event.clipboardData?.getData('text/plain');
+      if (text) { this.xr.terminal.insert(text); event.preventDefault(); }
     });
     if (this.liveSource) {
       window.addEventListener('keydown', event => {
@@ -1513,25 +1524,25 @@ class App {
     return Number.isFinite(v) ? v : null;
   }
 
-  async dispatch(raw: string) {
+  async dispatch(raw: string, write = (text: string) => this.shell.write(text), cols = this.shell.cols) {
     const cmd = raw.trim();
     const w = this.world;
-    if (cmd.startsWith(':')) return this.meta(cmd);
+    if (cmd.startsWith(':')) return this.meta(cmd, write);
     if (cmd === 'q' || cmd === '..' || cmd === 'exit' || cmd === 'q!') {
       if (w.view !== 'city' || w.rig.mode !== 'orbit') {
         await this.toCity();
         return;
       }
-      this.shell.write('\x1b[38;2;107;93;140m(already in the city — :open to pick another binary)\x1b[0m\n');
+      write('\x1b[38;2;107;93;140m(already in the city — :open to pick another binary)\x1b[0m\n');
       return;
     }
     if (!this.sock || !this.ready || !this.model) {
-      this.shell.write('\x1b[33manalysis in progress… hold on\x1b[0m\n');
+      write('\x1b[33manalysis in progress… hold on\x1b[0m\n');
       return;
     }
     const client = this.sock;
-    const r = await client.cmd(cmd, this.shell.cols);
-    if (r.text) this.shell.write(r.text.endsWith('\n') ? r.text : r.text + '\n');
+    const r = await client.cmd(cmd, cols);
+    if (r.text) write(r.text.endsWith('\n') ? r.text : r.text + '\n');
     if (r.err) audio.error();
     else void this.clippy.commandReply(client, cmd, r.text);
     const head = cmd.split(/[\s@~;]/)[0];
@@ -1558,13 +1569,13 @@ class App {
     else if (head === 'iS' || head === 'p=e') w.focusEntropy();
   }
 
-  private async meta(cmd: string) {
+  private async meta(cmd: string, write: (text: string) => void) {
     const [c, ...args] = cmd.slice(1).split(/\s+/);
     const sh = this.shell;
     switch (c) {
       case 'help':
       case 'h':
-        sh.write(HELP);
+        write(HELP);
         break;
       case 'tour':
         sh.toggle(false);
@@ -1584,7 +1595,7 @@ class App {
         if (args[0] === 'off') this.hud.setAudioMuted(true);
         else if (args[0] === 'on') this.hud.setAudioMuted(false);
         else if (args[0] === 'vol') audio.setVolume(Number(args[1] ?? 80) / 100);
-        sh.write(`music ${audio.muted ? 'off' : 'on'} · vol ${Math.round(audio.volume * 100)}\n`);
+        write(`music ${audio.muted ? 'off' : 'on'} · vol ${Math.round(audio.volume * 100)}\n`);
         break;
       case 'fx': {
         const e = this.world.engine;
@@ -1594,11 +1605,11 @@ class App {
           e.autoQuality = false;
           e.setQuality(m[args[0]]);
         }
-        sh.write(`quality ${['low', 'med', 'high'][e.quality]}${e.autoQuality ? ' (auto)' : ''}\n`);
+        write(`quality ${['low', 'med', 'high'][e.quality]}${e.autoQuality ? ' (auto)' : ''}\n`);
         break;
       }
       default:
-        sh.write(`\x1b[31munknown meta command :${c}\x1b[0m — try :help\n`);
+        write(`\x1b[31munknown meta command :${c}\x1b[0m — try :help\n`);
         audio.error();
     }
   }

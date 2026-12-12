@@ -266,7 +266,7 @@ try {
     console.log(`Facade, scenery, props, city, rooms and graph edits preserved WebXR and radare2. Resource counts settled after ${cycles} swaps.`);
     assert.equal((await fetch(`${base}/__r3/live/source`)).status, 401);
     const wrist = `${app}.xr.os`;
-    await page.evaluate(`(() => { const os = ${wrist}; os.pinned = true; os.bright = 1; os.setTab(5); })()`);
+    await page.evaluate(`(() => { const os = ${wrist}; os.pinned = true; os.bright = 1; os.setTab(os.tabCount - 1); })()`);
     const wristAction = (text: string) => page.evaluate(`(() => {
       const os = ${wrist}; os.refresh();
       const i = os.items.findIndex(item => item.text === ${JSON.stringify(text)});

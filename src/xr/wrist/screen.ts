@@ -6,7 +6,7 @@ import * as THREE from 'three';
  * regions behind so the ray can point at them.
  */
 
-export type RowStyle = 'title' | 'addr' | 'body' | 'dim' | 'group' | 'item';
+export type RowStyle = 'title' | 'addr' | 'body' | 'dim' | 'group' | 'item' | 'keys';
 
 export interface Row {
   text: string;
@@ -19,6 +19,7 @@ export interface Row {
   hit?: string;
   /** dimmed right-hand note (e.g. an address) */
   note?: string;
+  keys?: { text: string; hit: string }[];
 }
 
 export interface Frame {
@@ -163,10 +164,22 @@ export class Screen {
     const footY = H - 30;
     let y = barH + 14;
     for (const r of f.rows) {
-      const h = r.style === 'title' ? 34 : r.style === 'addr' ? 28 : r.style === 'group' ? 26 : r.style === 'item' ? 30 : 25;
+      const h = r.style === 'keys' ? 43 : r.style === 'title' ? 34 : r.style === 'addr' ? 28 : r.style === 'group' ? 26 : r.style === 'item' ? 30 : 25;
       if (y + h > footY - 6) break;
       const cy = y + h / 2;
-      if (r.style === 'item') {
+      if (r.keys?.length) {
+        const width = (W - pad * 2) / r.keys.length;
+        g.textAlign = 'center';
+        r.keys.forEach(({ text, hit }, i) => {
+          const x = pad + i * width;
+          const hover = hit === f.hover;
+          g.fillStyle = hover ? 'rgba(255,43,214,0.3)' : 'rgba(0,240,255,0.16)';
+          g.fillRect(x + 2, y + 2, width - 4, h - 4);
+          this.text(text, x + width / 2, cy, `600 20px ${MONO}`, '#dff8ff', 'transparent', width - 9);
+          this.regions.push({ id: hit, x0: x, y0: y, x1: x + width, y1: y + h });
+        });
+        g.textAlign = 'left';
+      } else if (r.style === 'item') {
         const hov = !!r.hit && f.hover === r.hit;
         if (r.cursor || hov) {
           g.fillStyle = r.cursor ? 'rgba(0, 240, 255, 0.16)' : 'rgba(255, 43, 214, 0.12)';

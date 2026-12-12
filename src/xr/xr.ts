@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { WristDevelopment } from './wrist/development';
+import { WristTerminal } from './wrist/terminal';
 import { HandTouch } from './touch';
 import type { TouchSurface } from '../scene/touch';
 import type { World, Pick } from '../scene/world';
@@ -43,6 +44,7 @@ export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
   key(k: string): void;
   status(): { sel: number | null; seek: number | null; depth: number; ready: boolean };
+  command(command: string, write: (text: string) => void, cols: number): Promise<void>;
   /** r2clippy, once the HUD is up */
   clippy(): ClippyVR | null;
   live?(): Omit<WristDevelopment, 'target'> | null;
@@ -135,6 +137,7 @@ function dotMesh() {
 
 // -------------------------------------------------------------------- XR mode
 export class XRMode {
+  readonly terminal = new WristTerminal((command, write, cols) => this.app.command(command, write, cols));
   private engine;
   private renderer;
   private rig = new THREE.Group();
@@ -217,7 +220,7 @@ export class XRMode {
         if (src.handedness === 'right' || !this.hands[this.active]?.source) this.active = i;
       });
       ctl.addEventListener('disconnected', () => {
-        if (hand.source?.handedness === 'left') this.os.setKeypad(null);
+        if (hand.source?.handedness === 'left') this.os.unmount();
         hand.source = null;
         hand.laser.visible = false;
         hand.dot.visible = false;
@@ -324,6 +327,7 @@ export class XRMode {
     this.rig.visible = false;
     this.tip.mesh.visible = false;
     this.clippy.hide();
+    this.os.unmount();
     for (const hand of this.hands) hand.touch.clear();
     const live = this.app.live?.();
     if (live) live.source.editing = false;
@@ -937,6 +941,8 @@ export class XRMode {
       inside,
       room: room ? { fi: room.plan.fi, floor: room.floor, entry: room.block === room.plan.entry, addr: room.block.addr, zeroGravity: !!room.zeroGravity } : null,
       model: w.model,
+      ready: st.ready,
+      terminal: this.terminal,
       file: w.info?.path?.split('/').pop() ?? '',
       sel: st.sel,
       seek: st.seek,

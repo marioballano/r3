@@ -4,6 +4,7 @@ import type { ClippyVR } from '../../ui/clippy';
 import { hex } from '../../types';
 import type { Row } from './screen';
 import type { WristDevelopment } from './development';
+import { terminal, type WristTerminal } from './terminal';
 
 /** What WristOS can ask the app to do. */
 export interface WristApp {
@@ -26,6 +27,8 @@ export interface WristCtx {
   inside: boolean;
   room: { fi: number; floor: number; entry: boolean; addr: number; zeroGravity: boolean } | null;
   model: Model | null;
+  ready: boolean;
+  terminal: WristTerminal;
   file: string;
   sel: number | null;
   seek: number | null;
@@ -212,4 +215,4 @@ const help: Tab = {
   },
 };
 
-export const TABS: Tab[] = [status, selection, nav, help, clippy];
+export const TABS: Tab[] = [status, selection, nav, help, terminal, clippy];
