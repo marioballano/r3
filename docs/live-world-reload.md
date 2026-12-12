@@ -1,12 +1,14 @@
 # Live world editing in r3
 
+Run `npm run dev:live` for a loopback connection or `npm run dev:vr` for headset Wi-Fi. Save a `.world.ts` file or an imported asset in `src/world`, or use the **DEV** tab on WristOS to edit source, apply a build or roll it back.
+
 ## Goal
 
 Save world code or assets while wearing the headset and see the affected content change in the current scene. Keep the same WebXR session, renderer, r2pipe process, loaded analysis, and command queue. Preserve the active binary and city, seek, selection, history, locomotion mode, and viewpoint even when the edited content includes the room or street the user occupies.
 
 The live surface should cover building shapes and materials, textures, shaders, sky and ground, decorative elements, room and corridor geometry, city layout, and graph presentation. The stable runtime owns the browser page, WebGL context, WebXR session, input rig, and analysis protocol. Changes to those foundations require a new runtime. Surviving an actual backend process crash is a separate project.
 
-## What the current code does
+## What the original code did
 
 | Area | Finding |
 | --- | --- |
@@ -55,3 +57,12 @@ The manifest maps each scene entry ID to its bundle hash, asset hashes, and depe
 - Extend `scripts/xrmock.js` and `scripts/xrtest.ts` to assert the exact session and renderer instances survive and frame IDs continue across successful, failed, and superseded updates. Check VR, MR, walking, and controller picking. Reuse `scripts/navtest.ts` and `scripts/viewtest.ts` for desktop navigation and room/map coverage. Add a fixture that proves the same r2 process, seek, user flag, open descriptor, and a pending command survive a visual update. Verify there is no new `open` or analysis request.
 - Exercise asset failure, syntax and shader errors, compiler disconnect/reconnect, burst saves, add/remove/rename, rollback, and switching binaries with a candidate pending. A candidate prepared against stale analysis or source revisions should never apply to the current scene.
 - Run a real Quest test while on foot, inside a room, and in MR tabletop. Measure on a small fixture and a large binary. Start with a target of under one second from save to display for a small shader or material edit on LAN and under 2 ms of synchronous main-thread commit work at the 95th percentile. Track preparation spikes and missed XR frames against the no-edit baseline. Run at least 100 alternating revisions and check that retained heap, live resources, and worker counts settle rather than growing with revision count. Tune the targets from measured headset baselines.
+
+## Verifying a physical headset
+
+1. Connect the headset over USB and run `adb reverse tcp:5173 tcp:5173`, or use `npm run dev:vr` on a trusted LAN. Open r3, select a binary, and enter VR.
+2. Stand on a street and save a facade shader edit. Enter a room, save a city spacing edit, and check that you stay beside the same doorway. Edit a room material and a building-map panel shader. Try the same sky edit in MR and check passthrough.
+3. Use **DEV** to pause, apply and roll back a build. On Wi-Fi, pair with the code printed by Node and save a world-source edit from the wrist editor. Read the build, preparation and swap timings in the tab.
+4. Repeat on a larger binary and compare the headset frame intervals with a steady view before the edits. The headset's browser console exposes `window.__r3.live.frameP95` for recent frame intervals and `window.__r3.live.timing` for the latest edit.
+
+`npm run test:live` exercises the build pipeline with a real radare2 process and a mocked VR/MR session. Set `R3_LIVE_STRESS=100` for the repeated-swap check. These tests cover software session continuity and count retained graphics resources. Run the physical recipe to measure headset latency, frame pacing, comfort and memory.

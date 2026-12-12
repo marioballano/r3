@@ -754,9 +754,9 @@ class App {
     if (cached) return Promise.resolve(cached);
     const running = this.pendingRoomPlans.get(fi);
     if (running) return running;
+    const model = this.model;
     const pending = sock.fn(addr).then((graph) => {
-      if (!graph?.blocks?.length || this.sock !== sock || !this.ready) return null;
-      const model = this.model;
+      if (!graph?.blocks?.length || this.sock !== sock || this.model !== model || !this.ready) return null;
       const plan = new InteriorPlan(fi, graph, () => {
         if (this.model !== model) return;
         const city = this.world.city;
@@ -821,7 +821,7 @@ class App {
     try {
       if (!this.plans.has(fi)) this.hud.setWalkHint(`Opening ${m.fns[fi].name}…`);
       const plan = await this.getRoomPlan(sock, fi, m.fns[fi].addr);
-      if (this.sock !== sock || !this.ready) return;
+      if (this.sock !== sock || this.model !== m || !this.ready) return;
       if (!plan) {
         this.hud.caption('// NO BASIC BLOCKS', m.fns[fi].name);
         return;
@@ -830,7 +830,7 @@ class App {
       const walking = motion === 'door' || motion === 'lift' || motion === 'slide';
       const summaryPending = this.readRoomSummary(sock, block.addr);
       const summary = walking ? '' : await summaryPending;
-      if (this.sock !== sock || !this.ready || w.room !== from) return;
+      if (this.sock !== sock || this.model !== m || !this.ready || w.room !== from) return;
       const back = trail.at(-1);
       const backPlan = back ? this.plans.get(back.fi) : undefined;
       const backBlock = back && backPlan?.blockAt(back.addr);

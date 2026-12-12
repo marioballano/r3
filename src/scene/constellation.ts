@@ -142,6 +142,7 @@ export class Constellation {
           this.buildEdges();
           res();
         },
+        onInterrupt: res,
       });
     });
   }
@@ -149,10 +150,11 @@ export class Constellation {
   private build(_prev: Map<number, THREE.Vector3>, _origin: THREE.Vector3, overflow: { text: string; pos: THREE.Vector3; color: THREE.Color }[]) {
     if (this.mesh) {
       this.group.remove(this.mesh);
+      this.mesh.dispose();
       this.mesh.geometry.dispose();
     }
-    this.edges && (this.group.remove(this.edges.mesh), this.edges.dispose(), (this.edges = null));
-    this.labels && (this.group.remove(this.labels.mesh), this.labels.dispose());
+    this.clearEdges();
+    this.clearLabels();
     this.more && (this.group.remove(this.more.mesh), this.more.dispose(), (this.more = null));
     const geo = new THREE.IcosahedronGeometry(1, 2);
     const n = this.nodes.length;
@@ -188,7 +190,7 @@ export class Constellation {
       this.group.add(this.more.mesh);
     }
     // orbit guides
-    this.rings.clear();
+    this.clearRings();
     const levels = new Map<number, number>();
     for (const nd of this.nodes) if (nd.role !== 'focus') levels.set(Math.round(nd.pos.y / 4) * 4, Math.max(levels.get(Math.round(nd.pos.y / 4) * 4) ?? 0, Math.hypot(nd.pos.x, nd.pos.z)));
     for (const [y, r] of levels) {
@@ -284,10 +286,37 @@ export class Constellation {
 
   dispose() {
     this.anim?.kill();
+    this.mesh?.dispose();
     this.mesh?.geometry.dispose();
     this.mat.dispose();
-    this.edges?.dispose();
-    this.labels?.dispose();
+    this.clearEdges();
+    this.clearLabels();
+    this.clearRings();
     this.more?.dispose();
+  }
+
+  private clearEdges() {
+    if (!this.edges) return;
+    gsap.killTweensOf(this.edges.material.uniforms.uReveal);
+    this.edges.mesh.removeFromParent();
+    this.edges.dispose();
+    this.edges = null;
+  }
+
+  private clearLabels() {
+    if (!this.labels) return;
+    gsap.killTweensOf(this.labels.material.uniforms.uOpacity);
+    this.labels.mesh.removeFromParent();
+    this.labels.dispose();
+    this.labels = null;
+  }
+
+  private clearRings() {
+    for (const object of this.rings.children) {
+      const ring = object as THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+      ring.geometry.dispose();
+      ring.material.dispose();
+    }
+    this.rings.clear();
   }
 }

@@ -68,7 +68,7 @@ try {
   const wait = (script: string) => page.waitForFunction(script, null, { timeout: 45_000 });
   const active = () => page.evaluate<string>(`${app}.live.active.id`);
   const next = async (after: string) => {
-    await wait(`${app}.live.active?.id !== ${JSON.stringify(after)} && ${app}.live.active === ${app}.live.latest`);
+    await wait(`${app}.live.active?.id && ${app}.live.active.id !== ${JSON.stringify(after)} && ${app}.live.active.id === ${app}.live.latest?.id`);
     const result = await page.evaluate<{ active: string; timing: typeof timings[number] }>(`({ active: ${app}.live.active.id, timing: ${app}.live.timing })`);
     timings.push(result.timing);
     return result.active;
@@ -91,7 +91,19 @@ try {
         world, sock, model, info, nav, seek: fn.addr, session: __xr.session, frames: __xr.frames,
         renderer: world.engine.renderer, mesh: world.city.mesh, material: world.city.material,
         texture: world.city.material.uniforms.uFacadeMap.value, canvas: document.getElementById('gl'),
+        descriptors: await sock.query('oj'),
       };
+      // Hold one real reply in the browser so it spans the next visual commit.
+      const ws = sock.ws;
+      const handler = ws.onmessage;
+      const id = sock.nextId;
+      ws.onmessage = event => {
+        if (JSON.parse(event.data).id === id) {
+          window.__resumeR2 = () => handler.call(ws, event);
+          ws.onmessage = handler;
+        } else handler.call(ws, event);
+      };
+      window.__liveBefore.request = sock.query('ij');
     })()`);
 
     const initial = await active();
@@ -100,6 +112,8 @@ try {
     await writeFile(facade, valid);
     const shaderRevision = await next(initial);
     assert.ok(await page.evaluate(`${app}.world.city.material !== __liveBefore.material && ${app}.world.city.material.uniforms.uFacadeMap.value === __liveBefore.texture`));
+    await wait('!!window.__resumeR2');
+    assert.ok(await page.evaluate(`(async () => { __resumeR2(); return !!(await __liveBefore.request)?.bin; })()`));
     await page.evaluate(`__liveBefore.material = ${app}.world.city.material`);
 
     await writeFile(texture, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==', 'base64'));
@@ -157,7 +171,7 @@ try {
     await wait(`${app}.live.latest.id !== ${JSON.stringify(revision)} && /image|bitmap|texture/i.test(${app}.live.diagnostic)`);
     assert.equal(await active(), revision);
     await writeFile(texture, textureBytes);
-    await wait(`${app}.live.latest.id === ${JSON.stringify(revision)} && !${app}.live.diagnostic`);
+    await wait(`${app}.live.latest.id === ${JSON.stringify(revision)} && !/image|bitmap|texture/i.test(${app}.live.diagnostic)`);
 
     const renamed = path.join(directory, 'lookout.world.ts');
     await rename(props, renamed);
@@ -192,8 +206,13 @@ try {
       const w = ${app}.world, r = w.room;
       Object.assign(__liveBefore, { room: r, roomOrigin: r.group.position.clone(), eye: w.engine.camera.position.clone().sub(r.group.position),
         layout: w.city.layoutRevision, streetMesh: w.city.mesh.geometry, arcMesh: w.arcs.mesh });
+      const frame = w.cameraFrame();
+      void w.rig.flyTo(frame.pos, frame.target, 60);
     })()`);
     await writeFile(city, cityEdit);
+    await wait(`${app}.live.diagnostic.includes('waiting for movement')`);
+    assert.equal(await active(), revision);
+    await page.evaluate(`${app}.world.rig.stop()`);
     revision = await next(revision);
     assert.ok(await page.evaluate(`(() => {
       const w = ${app}.world, b = __liveBefore, r = w.room;
@@ -233,10 +252,11 @@ try {
     assert.equal(await page.evaluate(`(async () => {
       const { world, sock, model, info, nav } = ${app}, b = __liveBefore;
       const flag = await sock.cmd('f~r3_live_fixture');
+      const descriptors = await sock.query('oj');
       return world === b.world && sock === b.sock && model === b.model && info === b.info && nav === b.nav
         && document.getElementById('gl') === b.canvas && world.engine.renderer === b.renderer && world.city.mesh === b.mesh
         && __xr.session === b.session && __xr.frames > b.frames && !__xr.session.ended
-        && flag.seek === b.seek && flag.text.includes('r3_live_fixture');
+        && flag.seek === b.seek && flag.text.includes('r3_live_fixture') && JSON.stringify(descriptors) === JSON.stringify(b.descriptors);
     })()`), true);
     assert.equal(openMessages, 1);
 

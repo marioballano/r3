@@ -747,6 +747,7 @@ export class BlockRoom {
   }
 
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
     this.wallBytes?.dispose();
     disposeGroup(this.group);

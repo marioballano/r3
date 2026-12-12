@@ -153,6 +153,7 @@ export class FuncView {
   private seekPanel: Panel | null = null;
   private hoverPanel: Panel | null = null;
   private rowHover: Panel | null = null;
+  private cancelReveal?: () => void;
   private frame = 0;
   ready: Promise<void>;
   layoutMs = 0;
@@ -331,6 +332,8 @@ export class FuncView {
 
   /** Animate panels & edges in (call after `ready`). */
   reveal(add?: (fn: (dt: number) => void) => () => boolean) {
+    this.cancelReveal?.();
+    this.cancelReveal = undefined;
     const finish = () => {
       if (this.edgeRibbons) this.edgeRibbons.material.uniforms.uReveal.value = 1e9;
       for (const p of this.panels) p.mat.uniforms.uReveal.value = 1;
@@ -349,8 +352,10 @@ export class FuncView {
       if (t > 3.8) {
         finish();
         off();
+        this.cancelReveal = undefined;
       }
     });
+    this.cancelReveal = off;
   }
 
   // ----------------------------------------------------------------- LOD
@@ -539,6 +544,8 @@ export class FuncView {
   }
 
   dispose() {
+    this.cancelReveal?.();
+    this.cancelReveal = undefined;
     this.location?.dispose();
     for (const p of this.panels) {
       p.detail?.dispose();
@@ -549,6 +556,7 @@ export class FuncView {
     this.edgeRibbons?.dispose();
     this.arrows?.geometry.dispose();
     (this.arrows?.material as THREE.Material | undefined)?.dispose();
+    this.arrows?.dispose();
     this.title?.dispose();
     this.backdrop?.geometry.dispose();
     (this.backdrop?.material as THREE.Material | undefined)?.dispose();
