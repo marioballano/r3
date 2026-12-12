@@ -16,6 +16,7 @@
     "server",
     "scripts",
     "vite.config.ts",
+    "src/live/protocol.ts",
     "src/net/client.ts",
     "src/net/session.ts",
     "src/net/graph.ts",

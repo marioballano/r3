@@ -1,6 +1,5 @@
 import { defineConfig } from 'vite';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { liveCertificate } from './server/tls';
 
 const API = `http://127.0.0.1:${process.env.R3_PORT ?? 3133}`;
 
@@ -9,24 +8,11 @@ const API = `http://127.0.0.1:${process.env.R3_PORT ?? 3133}`;
 // This exposes the API (which browses the host filesystem) to the LAN.
 const LAN = !!process.env.R3_LAN;
 
-function selfSigned() {
-  const dir = 'node_modules/.r3-cert';
-  const key = `${dir}/key.pem`;
-  const cert = `${dir}/cert.pem`;
-  if (!existsSync(cert)) {
-    mkdirSync(dir, { recursive: true });
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '825', '-subj', '/CN=r3', '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' });
-  }
-  return { key: readFileSync(key), cert: readFileSync(cert) };
-}
-
-if (LAN) console.warn('\x1b[33m[r3] R3_LAN: serving on the network over HTTPS. Anyone on it can browse this host\'s files through r3.\x1b[0m');
-
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   base: './',
   server: {
     host: LAN ? '0.0.0.0' : '127.0.0.1',
-    https: LAN ? selfSigned() : undefined,
+    https: LAN && command === 'serve' ? liveCertificate() : undefined,
     port: 5173,
     proxy: {
       '/api': API,
@@ -39,4 +25,4 @@ export default defineConfig({
   optimizeDeps: { include: ['@dagrejs/dagre', 'three', 'gsap', 'postprocessing', '@xterm/xterm', '@xterm/addon-fit'] },
   worker: { format: 'es' },
   assetsInclude: ['**/*.glsl'],
-});
+}));

@@ -213,11 +213,11 @@ Pick the binary in the 2D page first (JACK IN, then the picker), then enter VR. 
 
 WebXR needs a secure context, so the headset has to open r3 either on `localhost` or over HTTPS:
 
-- **USB (recommended).** Enable developer mode on the headset, plug it in and run `adb reverse tcp:5173 tcp:5173`
+- **USB (recommended).** Start `npm run dev:live`, enable developer mode on the headset, plug it in and run `adb reverse tcp:5173 tcp:5173`
   on the machine it's plugged into. Then open `http://localhost:5173` in the headset browser. Nothing is exposed
   to the network.
-- **Wi-Fi.** `npm run dev:vr` (same as `R3_LAN=1 npm run dev`) serves Vite on every interface over HTTPS with a self-signed certificate. Open
-  the `Network` URL that Vite prints and accept the certificate warning. **This exposes the API, which browses
+- **Wi-Fi.** `npm run dev:vr` serves r3 over HTTPS on port 5173 with a self-signed certificate. Open
+  `https://<host-LAN-IP>:5173` in the headset and accept the certificate warning. **This exposes the API, which browses
   the host filesystem, to everyone on the network.**
 
 | Controller | Action |
@@ -326,8 +326,14 @@ scripts/      snap.ts (headless screenshots), wstest.ts (protocol smoke test),
 
 ## Dev helpers
 
+`npm run dev:live` on localhost and `npm run dev:vr` on Wi-Fi let you edit the world while a headset is presenting.
+Save `src/world/facade.world.ts` or replace `src/world/facade.png` to update building surfaces in place.
+The build process publishes a revision that the current scene applies without reloading the page or reopening the binary.
+Build errors leave the last working appearance visible. See the [live editing plan](docs/live-world-reload.md) for the architecture and remaining stages.
+
 ```sh
 npm run typecheck
+npm run test:live                                   # compiler and facade reloads in a mocked headset with real r2
 npx tsx scripts/wstest.ts /usr/bin/grep              # needs the server running
 npx tsx scripts/graphcheck.ts /usr/bin/ssh fcn.00062ee0   # call graph == r2's axtj/afxj
 npx tsx scripts/navtest.ts /usr/bin/ssh              # end-to-end navigation test (needs `npm run dev`)

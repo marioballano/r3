@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { LiveFacade } from '../live/facade';
+import type { PreparedWorld } from '../live/recipe';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import gsap from 'gsap';
 import { Engine } from './engine';
@@ -108,6 +110,7 @@ export class World {
   focus: FocusLayer | null = null;
   info: InfoMsg | null = null;
   private cityGroup = new THREE.Group();
+  private facadeStyle: LiveFacade;
   private nearbyCities: { data: NearbyCity; city: City }[] = [];
   private cityDistricts: CityDistrict[] = [];
   private activeCityFd?: number;
@@ -164,6 +167,7 @@ export class World {
 
   constructor(canvas: HTMLCanvasElement) {
     const engine = (this.engine = new Engine(canvas));
+    this.facadeStyle = new LiveFacade(engine, () => [...(this.city ? [this.city] : []), ...this.nearbyCities.map(({ city }) => city)]);
     engine.renderer.localClippingEnabled = true;
     engine.camera.layers.enable(NO_REFLECT_LAYER);
     this.rig = new CameraRig(engine, canvas);
@@ -350,7 +354,7 @@ export class World {
       this.cityGroup.remove(this.city.group);
       this.city.dispose();
     }
-    this.city = new City(functions, entry);
+    this.city = new City(functions, entry, true, this.facadeStyle.appearance);
     this.cityGroup.add(this.city.group);
     this.ground.setCityRadius(this.city.radius);
     if (this.entrances) {
@@ -705,6 +709,12 @@ export class World {
     if (animate) this.engine.glitch(0.5, 0.6);
   }
 
+  async prepareLive(entries: ReadonlyMap<string, unknown>, signal: AbortSignal): Promise<PreparedWorld> {
+    for (const id of entries.keys()) if (id !== 'facade') throw new Error(`Unknown world entry: ${id}`);
+    if (entries.has('facade')) return this.facadeStyle.prepare(entries.get('facade'), signal);
+    return { commit() {}, discard() {} };
+  }
+
   loadModel(model: Model, animate = true, keepWalking = false) {
     this.stopTour();
     this.clearRoom();
@@ -812,7 +822,7 @@ export class World {
         old.delete(data.fd);
         return { data, city: previous.city };
       }
-      const city = new City(data.functions, null, false);
+      const city = new City(data.functions, null, false, this.facadeStyle.appearance);
       city.rise(false);
       this.cityGroup.add(city.group);
       return { data, city };

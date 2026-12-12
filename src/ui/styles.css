@@ -454,3 +454,19 @@ body.ins-open .xrbar { right: 512px; }
   box-shadow: 0 0 14px rgba(0, 240, 255, 0.25), inset 0 0 10px rgba(0, 240, 255, 0.12); transition: all 0.2s;
 }
 .xrbar button:hover { background: var(--cyan); color: #000; text-shadow: none; }
+.live-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: min(80vw, 48rem);
+  max-height: 28vh;
+  overflow: auto;
+  padding: .6rem .9rem;
+  background: #160d23;
+  color: #ffe4ff;
+  border: 1px solid #ba7ed0;
+  font: .8rem 'JetBrains Mono', monospace;
+  white-space: pre-wrap;
+}

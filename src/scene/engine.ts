@@ -111,6 +111,7 @@ export class Engine {
   bloom: BloomEffect;
   cyber: CyberEffect;
   private updaters = new Set<Updater>();
+  private frameStart = new Set<() => void>();
   private clock = new THREE.Clock();
   time = 0;
   private lastInput = performance.now();
@@ -190,6 +191,37 @@ export class Engine {
     return () => this.updaters.delete(fn);
   }
 
+  beforeFrame(fn: () => void) {
+    this.frameStart.add(fn);
+    return () => this.frameStart.delete(fn);
+  }
+
+  async validateShaders(scene: THREE.Scene, materials: Iterable<THREE.ShaderMaterial>, signal: AbortSignal) {
+    const renderer = this.renderer;
+    const gl = renderer.getContext();
+    renderer.compile(scene, this.presenting ? this.xr?.camera ?? this.camera : this.camera);
+    const extension = gl.getExtension('KHR_parallel_shader_compile');
+    const programs = new Set<WebGLProgram>();
+    for (const material of materials) {
+      // Three r171 reports its diagnostics on first use. Check the linked candidate before publishing it.
+      const state = renderer.properties.get(material) as { currentProgram?: { program: WebGLProgram } };
+      if (state.currentProgram) programs.add(state.currentProgram.program);
+    }
+    const deadline = performance.now() + 10_000;
+    for (const program of programs) {
+      while (extension && !gl.getProgramParameter(program, extension.COMPLETION_STATUS_KHR)) {
+        signal.throwIfAborted();
+        if (performance.now() > deadline) throw new Error('Shader compilation timed out');
+        await new Promise(resolve => setTimeout(resolve, 16));
+      }
+      signal.throwIfAborted();
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const details = gl.getAttachedShaders(program)?.map(shader => gl.getShaderInfoLog(shader)).filter(Boolean).join('\n');
+        throw new Error(details || gl.getProgramInfoLog(program) || 'World shader failed to link');
+      }
+    }
+  }
+
   private centerShift = 0;
   private shiftTween: { v: number } = { v: 0 };
 
@@ -267,6 +299,7 @@ export class Engine {
   start() {
     // setAnimationLoop runs on window rAF on the desktop and on the XR session's rAF in a headset
     this.renderer.setAnimationLoop(() => {
+      for (const fn of this.frameStart) fn();
       const dt = Math.min(this.clock.getDelta(), 0.1);
       this.time += dt;
       this.cyber.u('uTime').value = this.time;

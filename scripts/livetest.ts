@@ -1,0 +1,131 @@
+// Builds run against a temporary copy of the world. The working tree can be edited independently.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { chromium, type Browser } from 'playwright';
+import { build } from 'vite';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const temp = await mkdtemp(path.join(tmpdir(), 'r3-live-test-'));
+const directory = path.join(temp, 'world');
+const shell = path.join(temp, 'shell');
+const facade = path.join(directory, 'facade.world.ts');
+const texture = path.join(directory, 'facade.png');
+const binary = process.argv[2] ?? path.join(temp, 'fixture');
+let browser: Browser | undefined;
+let server: ReturnType<typeof spawn> | undefined;
+
+async function until<T>(check: () => T, description: string) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const result = check();
+    if (result) return result;
+    await sleep(50);
+  }
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+try {
+  await build({ root, mode: 'live', logLevel: 'error', build: { outDir: shell } });
+  if (!process.argv[2]) execFileSync('cc', ['-g', '-O0', 'r3c/tests/fixture.c', '-o', binary], { cwd: root });
+  await cp(path.join(root, 'src/world'), directory, { recursive: true });
+  await mkdir(path.join(temp, 'shaders'));
+  await cp(path.join(root, 'src/shaders/glsl.ts'), path.join(temp, 'shaders/glsl.ts'));
+  const source = await readFile(facade, 'utf8');
+  const png = await readFile(texture);
+  server = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
+    cwd: root, env: { ...process.env, R3_LIVE: '1', R3_LAN: '', R3_HOST: '127.0.0.1', R3_PORT: '0', R3_WORLD_DIR: directory, R3_LIVE_SHELL: shell },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  server.stdout?.on('data', data => { log += data; });
+  server.stderr?.on('data', data => { log += data; });
+  const base = await until(() => /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(log)?.[1], 'server');
+  const compiler = () => [...log.matchAll(/compiler (\d+) watching/g)].at(-1)?.[1];
+  const r2Process = () => execFileSync('ps', ['-axo', 'pid,ppid,comm'], { encoding: 'utf8' }).split('\n').map(line => line.trim().split(/\s+/))
+    .find(([, parent, command]) => Number(parent) === server?.pid && ['r2', 'radare2'].includes(path.basename(command ?? '')))?.[0];
+
+  browser = await chromium.launch({
+    channel: process.env.R3_CHROME_CHANNEL,
+    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+  });
+  const page = await browser.newPage({ viewport: { width: 900, height: 560 } });
+  await page.addInitScript({ path: new URL('./xrmock.js', import.meta.url).pathname });
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.text().includes('THREE.WebGLProgram: Shader Error')) errors.push(message.text()); });
+  const app = 'window.__r3';
+  const wait = (script: string) => page.waitForFunction(script, null, { timeout: 45_000 });
+  const active = () => page.evaluate<string>(`${app}.live.active.id`);
+  const next = async (after: string) => { await wait(`${app}.live.active?.id !== ${JSON.stringify(after)} && ${app}.live.active === ${app}.live.latest`); return active(); };
+
+  try {
+    await page.goto(`${base}/?open=${encodeURIComponent(binary)}`);
+    await page.getByRole('button', { name: 'JACK IN' }).click();
+    await wait(`${app}.ready && ${app}.live.active && !${app}.world.rig.flying`);
+    const pid = await until(r2Process, 'radare2 process');
+    await page.getByRole('button', { name: 'ENTER VR' }).click();
+    await wait(`${app}.world.engine.presenting && __xr.frames > 8`);
+    await page.evaluate(`(async () => {
+      const { world, sock, model, info, nav } = ${app};
+      const fn = model.fns.find(f => !f.imp);
+      await sock.cmd('f r3_live_fixture @ ' + fn.addr);
+      await sock.cmd('s ' + fn.addr);
+      window.__liveBefore = {
+        world, sock, model, info, nav, seek: fn.addr, session: __xr.session, frames: __xr.frames,
+        renderer: world.engine.renderer, mesh: world.city.mesh, material: world.city.material,
+        texture: world.city.material.uniforms.uFacadeMap.value, canvas: document.getElementById('gl'),
+      };
+    })()`);
+
+    const initial = await active();
+    const valid = source.replace('col = applyFog(col, vDist);', 'col = applyFog(col * vec3(1.0, 0.75, 0.8), vDist);');
+    assert.notEqual(source, valid);
+    await writeFile(facade, valid);
+    const shaderRevision = await next(initial);
+    assert.ok(await page.evaluate(`${app}.world.city.material !== __liveBefore.material && ${app}.world.city.material.uniforms.uFacadeMap.value === __liveBefore.texture`));
+    await page.evaluate(`__liveBefore.material = ${app}.world.city.material`);
+
+    await writeFile(texture, Buffer.concat([png, Buffer.from('new texture bytes')]));
+    const textureRevision = await next(shaderRevision);
+    assert.ok(await page.evaluate(`${app}.world.city.material === __liveBefore.material && ${app}.world.city.material.uniforms.uFacadeMap.value !== __liveBefore.texture`));
+
+    await writeFile(facade, valid.replace('col = applyFog', 'invalid_identifier = applyFog'));
+    await wait(`${app}.live.diagnostic.includes('invalid_identifier')`);
+    assert.equal(await active(), textureRevision);
+    await writeFile(facade, 'this is a syntax error');
+    await wait(`${app}.live.diagnostic && !${app}.live.diagnostic.includes('invalid_identifier')`);
+    assert.equal(await active(), textureRevision);
+
+    const compilerPid = await until(compiler, 'world compiler');
+    process.kill(Number(compilerPid), 'SIGTERM');
+    await until(() => compiler() !== compilerPid && compiler(), 'restarted world compiler');
+    await writeFile(facade, source);
+    await next(textureRevision);
+    assert.equal(r2Process(), pid);
+    assert.equal(await page.evaluate(`(async () => {
+      const { world, sock, model, info, nav } = ${app}, b = __liveBefore;
+      const flag = await sock.cmd('f~r3_live_fixture');
+      return world === b.world && sock === b.sock && model === b.model && info === b.info && nav === b.nav
+        && document.getElementById('gl') === b.canvas && world.engine.renderer === b.renderer && world.city.mesh === b.mesh
+        && __xr.session === b.session && __xr.frames > b.frames && !__xr.session.ended
+        && flag.seek === b.seek && flag.text.includes('r3_live_fixture');
+    })()`), true);
+    assert.deepEqual(errors, []);
+    console.log('Live facade shader and texture swaps preserved WebXR, the renderer and radare2 through failures and compiler restart.');
+  } catch (error) {
+    console.error(log);
+    console.error(await page.evaluate(`${app}?.live?.diagnostic`));
+    throw error;
+  }
+} finally {
+  await browser?.close();
+  if (server && server.exitCode === null && server.signalCode === null) {
+    await new Promise<void>(resolve => { server!.once('exit', () => resolve()); server!.kill(); });
+  }
+  await rm(temp, { recursive: true, force: true });
+}

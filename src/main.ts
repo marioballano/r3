@@ -32,6 +32,7 @@ import { NavHistory, type NavEntry } from './nav';
 import { XRMode } from './xr/xr';
 import { historyLabel } from './xr/wrist/tabs';
 import { hex, type FunctionsMsg, type InfoMsg } from './types';
+import { LiveWorld } from './live/client';
 
 const R2_COMMANDS = ['afl', 'aflj', 'afi', 'pdf', 'pd', 'px', 'pxw', 'pxq', 's', 'iz', 'izz', 'ii', 'iS', 'is', 'ie', 'iI', 'i', 'p=e', 'axt', 'axf', 'agf', 'agc', 'VV', 'iE', 'il', 'ir', '?v', 'f', 'fs', 'afn', 'afv', 'pds', 'pdc', 'ps', 'iZ'];
 
@@ -85,6 +86,7 @@ class App {
   world: World;
   /** the headset mode (WebXR) */
   xr: XRMode;
+  live?: LiveWorld;
   hud!: Hud;
   clippy!: Clippy;
   shell!: Shell;
@@ -117,6 +119,15 @@ class App {
 
   constructor() {
     this.world = new World(document.getElementById('gl') as HTMLCanvasElement);
+    if (import.meta.env.MODE === 'live') {
+      const notice = h('output', { class: 'live-notice', role: 'status' });
+      notice.hidden = true;
+      this.ui.append(notice);
+      this.live = new LiveWorld(this.world.engine, (entries, signal) => this.world.prepareLive(entries, signal), text => {
+        notice.hidden = !text;
+        notice.textContent = text;
+      });
+    }
     this.world.engine.controls.autoRotate = true;
     this.world.engine.controls.autoRotateSpeed = 0.35;
     // headset controllers reuse the desktop shortcuts, so XR goes through the same navigation lane
@@ -1750,5 +1761,5 @@ class App {
 
 const app = new App();
 // dev builds only: expose the app for the Playwright navigation tests (scripts/navtest.ts)
-if (import.meta.env.DEV) (window as unknown as { __r3: App }).__r3 = app;
+if (import.meta.env.DEV || import.meta.env.MODE === 'live') (window as unknown as { __r3: App }).__r3 = app;
 document.fonts.ready.then(() => app.boot());
