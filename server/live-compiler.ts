@@ -8,13 +8,14 @@ export interface CompiledWorld {
   files: Record<string, Buffer>;
 }
 
-export type CompilerMessage = { output: CompiledWorld } | { error: string };
+export type CompilerMessage = { output: CompiledWorld; buildMs: number } | { error: string } | { notice: string };
 
 const directory = path.resolve(process.argv[2]);
 let changes = 0;
 let built = 0;
 let timer: ReturnType<typeof setTimeout>;
 let running = false;
+let lastChange = performance.now();
 const dependencies = new Set<string>();
 
 async function compile(): Promise<CompiledWorld> {
@@ -80,7 +81,7 @@ async function rebuild() {
   const generation = changes;
   try {
     const output = await compile();
-    if (generation === changes) send({ output });
+    if (generation === changes) send({ output, buildMs: performance.now() - lastChange });
   } catch (error) {
     if (generation === changes) send({ error: (error as Error).message });
   } finally {
@@ -95,7 +96,7 @@ function schedule() {
   timer = setTimeout(() => void rebuild(), 75);
 }
 
-function invalidate() { changes++; schedule(); }
+function invalidate() { lastChange = performance.now(); changes++; schedule(); }
 
 const source = path.resolve('src');
 if (path.dirname(directory) !== source) watch(directory, { recursive: true }, invalidate);
@@ -103,6 +104,7 @@ watch(source, { recursive: true }, (_event, file) => {
   if (!file) return invalidate();
   const changed = path.resolve(source, file);
   if (changed.startsWith(directory + path.sep) || changed === directory || dependencies.has(changed)) invalidate();
+  else if (/\.(?:ts|css|html)$/.test(file)) send({ notice: `Runtime file ${path.relative(process.cwd(), changed)} changed. Restart r3 when ready to use it.` });
 });
 
 process.on('disconnect', () => process.exit(0));

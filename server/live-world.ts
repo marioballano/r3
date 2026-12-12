@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { Express, Response } from 'express';
 import { LIVE_PROTOCOL, type LiveRevision, type LiveState } from '../src/live/protocol.js';
 import type { CompiledWorld, CompilerMessage } from './live-compiler.js';
+import { serveWorldSource } from './live-source.js';
 
 const HISTORY = 8;
 const MAX_BYTES = 64 * 1024 * 1024;
@@ -15,12 +16,13 @@ export function serveLiveWorld(app: Express, root: string) {
   const builds = new Map<string, { revision: LiveRevision; files: CompiledWorld['files']; bytes: number }>();
   let bytes = 0;
   let error: string | null = null;
+  let notice: string | null = null;
   let revision: LiveRevision | null = null;
   let compiler: ChildProcess;
   let restart: ReturnType<typeof setTimeout>;
   let stopped = false;
 
-  const state = (): LiveState => ({ protocol: LIVE_PROTOCOL, revision, history: [...builds.keys()].reverse(), error });
+  const state = (): LiveState => ({ protocol: LIVE_PROTOCOL, revision, history: [...builds.keys()].reverse(), error, notice });
   function write(response: Response, data: string) {
     if (response.writableLength > 64 * 1024) response.destroy();
     else response.write(data);
@@ -35,7 +37,7 @@ export function serveLiveWorld(app: Express, root: string) {
     broadcast();
   }
 
-  function publish(output: CompiledWorld) {
+  function publish(output: CompiledWorld, buildMs: number) {
     const size = Object.values(output.files).reduce((sum, file) => sum + file.byteLength, 0);
     if (size > MAX_BYTES) return failure('The world build exceeds the artifact budget');
     const digest = createHash('sha256');
@@ -44,7 +46,7 @@ export function serveLiveWorld(app: Express, root: string) {
     if (revision?.id === id && !error) return;
     const previous = builds.get(id);
     if (previous) { builds.delete(id); bytes -= previous.bytes; }
-    revision = { id, entries: output.entries };
+    revision = { id, entries: output.entries, buildMs };
     builds.set(id, { revision, files: output.files, bytes: size });
     bytes += size;
     for (const [old, build] of builds) {
@@ -62,8 +64,9 @@ export function serveLiveWorld(app: Express, root: string) {
     });
     console.log(`[r3 live] compiler ${compiler.pid} watching ${directory}`);
     compiler.on('message', (message: CompilerMessage) => {
-      if ('output' in message) publish(message.output);
-      else failure(message.error);
+      if ('output' in message) publish(message.output, message.buildMs);
+      else if ('error' in message) failure(message.error);
+      else { notice = message.notice; broadcast(); }
     });
     compiler.on('error', err => failure(err.message));
     compiler.on('close', () => {
@@ -93,6 +96,7 @@ export function serveLiveWorld(app: Express, root: string) {
     if (!file) return response.sendStatus(404);
     response.type(path.extname(name)).set('Cache-Control', 'private, max-age=31536000, immutable').send(file);
   });
+  serveWorldSource(app, base, directory);
   const ping = setInterval(() => { for (const response of clients) write(response, ': keepalive\n\n'); }, 15_000);
 
   return () => {

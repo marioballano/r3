@@ -58,7 +58,12 @@ if ((live || process.env.NODE_ENV === 'production') && existsSync(dist)) {
 
 const server = secure ? createHttpsServer(liveCertificate(root), app) : createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1 << 20 });
-wss.on('connection', (ws) => new Session(ws));
+const sessions = new Set<Session>();
+wss.on('connection', ws => {
+  const session = new Session(ws);
+  sessions.add(session);
+  ws.once('close', () => sessions.delete(session));
+});
 
 server.listen(PORT, HOST, () => {
   const address = server.address();
@@ -70,6 +75,7 @@ server.listen(PORT, HOST, () => {
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     stopLive?.();
+    for (const session of sessions) session.close();
     for (const c of wss.clients) c.terminate();
     process.exit(0);
   });

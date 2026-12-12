@@ -3,6 +3,7 @@ import type { NavEntry } from '../../nav';
 import type { ClippyVR } from '../../ui/clippy';
 import { hex } from '../../types';
 import type { Row } from './screen';
+import type { WristDevelopment } from './development';
 
 /** What WristOS can ask the app to do. */
 export interface WristApp {
@@ -31,6 +32,7 @@ export interface WristCtx {
   app: WristApp;
   /** r2clippy, once the HUD is up */
   clippy: ClippyVR | null;
+  live?: WristDevelopment;
 }
 
 export interface Item {

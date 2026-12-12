@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { WristDevelopment } from './wrist/development';
 import type { World, Pick } from '../scene/world';
 import { globals } from '../shaders/common';
 import { audio } from '../audio/audio';
@@ -41,6 +42,7 @@ export interface XRAppHooks extends WristApp {
   status(): { sel: number | null; seek: number | null; depth: number; ready: boolean };
   /** r2clippy, once the HUD is up */
   clippy(): ClippyVR | null;
+  live?(): Omit<WristDevelopment, 'target'> | null;
 }
 
 interface Hand {
@@ -164,6 +166,7 @@ export class XRMode {
   private bar: HTMLElement | null = null;
   private clippyHover: 'body' | 'bubble' | null = null;
   private tipKey = '';
+  private designTarget: WristDevelopment['target'] = null;
   private frame = 0;
 
   constructor(
@@ -306,6 +309,8 @@ export class XRMode {
     this.rig.visible = false;
     this.tip.mesh.visible = false;
     this.clippy.hide();
+    const live = this.app.live?.();
+    if (live) live.source.editing = false;
     world.xrRay = null;
     world.lod = null;
     world.setPassthrough(false);
@@ -801,6 +806,11 @@ export class XRMode {
     if (k !== this.tipKey) {
       this.tipKey = k;
       if (lines) {
+        if (this.app.live?.()) {
+          const entry = this.world.view === 'interior' ? 'rooms' : pick?.kind === 'tower' ? 'facade'
+            : pick?.kind === 'node' ? 'constellation' : pick?.kind === 'op' ? 'control-flow' : null;
+          if (entry) this.designTarget = { file: `${entry}.world.ts`, label: lines[0].replace(/^#/, '') };
+        }
         this.tip.draw(lines);
         this.pulse(this.active, 0.12, 12);
       }
@@ -841,6 +851,7 @@ export class XRMode {
     const walking = w.rig.mode === 'walk';
     const inside = walking && w.view === 'interior';
     const room = inside && w.room ? w.room : null;
+    const live = this.app.live?.();
     return {
       view: w.view,
       scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
@@ -853,6 +864,7 @@ export class XRMode {
       seek: st.seek,
       app: this.app,
       clippy: this.app.clippy(),
+      live: live ? { ...live, target: room ? { file: 'rooms.world.ts', label: 'current room' } : this.designTarget } : undefined,
     };
   }
 }

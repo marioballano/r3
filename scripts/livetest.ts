@@ -55,12 +55,24 @@ try {
   const page = await browser.newPage({ viewport: { width: 900, height: 560 } });
   await page.addInitScript({ path: new URL('./xrmock.js', import.meta.url).pathname });
   const errors: string[] = [];
+  const timings: { buildMs: number; prepareMs: number; waitMs: number; commitMs: number }[] = [];
+  let openMessages = 0;
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname === '/ws') socket.on('framesent', frame => {
+      if (JSON.parse(frame.payload.toString()).t === 'open') openMessages++;
+    });
+  });
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.text().includes('THREE.WebGLProgram: Shader Error')) errors.push(message.text()); });
   const app = 'window.__r3';
   const wait = (script: string) => page.waitForFunction(script, null, { timeout: 45_000 });
   const active = () => page.evaluate<string>(`${app}.live.active.id`);
-  const next = async (after: string) => { await wait(`${app}.live.active?.id !== ${JSON.stringify(after)} && ${app}.live.active === ${app}.live.latest`); return active(); };
+  const next = async (after: string) => {
+    await wait(`${app}.live.active?.id !== ${JSON.stringify(after)} && ${app}.live.active === ${app}.live.latest`);
+    const result = await page.evaluate<{ active: string; timing: typeof timings[number] }>(`({ active: ${app}.live.active.id, timing: ${app}.live.timing })`);
+    timings.push(result.timing);
+    return result.active;
+  };
 
   try {
     await page.goto(`${base}/?open=${encodeURIComponent(binary)}`);
@@ -205,8 +217,68 @@ try {
         && __xr.session === b.session && __xr.frames > b.frames && !__xr.session.ended
         && flag.seek === b.seek && flag.text.includes('r3_live_fixture');
     })()`), true);
-    assert.deepEqual(errors, []);
+    assert.equal(openMessages, 1);
+
     console.log(`Facade, scenery, props, city, rooms and graph edits preserved WebXR and radare2. Resource counts settled after ${cycles} swaps.`);
+    assert.equal((await fetch(`${base}/__r3/live/source`)).status, 401);
+    const wrist = `${app}.xr.os`;
+    await page.evaluate(`(() => { const os = ${wrist}; os.pinned = true; os.bright = 1; os.setTab(5); })()`);
+    const wristAction = (text: string) => page.evaluate(`(() => {
+      const os = ${wrist}; os.refresh();
+      const i = os.items.findIndex(item => item.text === ${JSON.stringify(text)});
+      if (i < 0) throw new Error('Missing wrist action ' + ${JSON.stringify(text)});
+      os.activate(i);
+    })()`);
+    await wristAction('Pause auto apply');
+    await wristAction('Open world source');
+    await wait(`${app}.liveSource.paired && !${app}.liveSource.busy`);
+    await wristAction('New prop file');
+    await wristAction('Type');
+    await page.evaluate(`(() => { const s = ${app}.liveSource; s.cursor = s.text.indexOf('[]') + 1; })()`);
+    await page.keyboard.type("{name:'wrist',shape:'box',instances:[{position:[0,10,0],scale:[2,2,2]}]}");
+    await page.keyboard.press('Escape');
+    const prior = await active();
+    await wristAction('Save source');
+    await wait(`${app}.liveSource.message.startsWith('Saved') && ${app}.live.latest?.id !== ${JSON.stringify(prior)}`);
+    assert.equal(await active(), prior);
+    assert.match(await readFile(path.join(directory, 'props-1.world.ts'), 'utf8'), /name:'wrist'/);
+    await wristAction('Back to world builds');
+    await wristAction('Apply latest build');
+    // Applying a retained build reads a fresh manifest so compare ids instead of object identity.
+    await wait(`${app}.live.active.id === ${app}.live.latest.id && !!${app}.world.engine.scene.getObjectByName('world-props:props-1')`);
+    assert.ok(await page.evaluate('__xr.session === __liveBefore.session'));
+    await wristAction('Roll back world');
+    await wait(`${app}.live.active.id === ${JSON.stringify(prior)} && !${app}.world.engine.scene.getObjectByName('world-props:props-1')`);
+
+    await page.evaluate(`${app}.liveSource.open('rooms.world.ts')`);
+    await writeFile(rooms, (await readFile(rooms, 'utf8')) + '\n// saved by the host editor\n');
+    await page.evaluate(`(async () => { const s = ${app}.liveSource; s.insert('// wrist edit\\n'); await s.save(); })()`);
+    assert.match(await page.evaluate<string>(`${app}.liveSource.message`), /changed on the host/);
+    assert.match(await readFile(rooms, 'utf8'), /saved by the host editor/);
+    const rejected = await page.evaluate<number>(`fetch('/__r3/live/source?file=..%2Fshaders%2Fglsl.ts', {
+      headers: { Authorization: 'Bearer ' + ${app}.liveSource.token },
+    }).then(response => response.status)`);
+    assert.equal(rejected, 400);
+
+    await page.evaluate(`(async () => {
+      const w = ${app}.world;
+      await __xr.session.end();
+      w.clearRoom(); w.showOnly('city'); w.stopWalking(); w.rig.stop();
+      ${app}.live.setPaused(false);
+    })()`);
+    await page.getByRole('button', { name: /MR/ }).click();
+    await wait(`${app}.world.engine.presenting && __xr.session.mode === 'immersive-ar' && ${app}.live.active?.id === ${app}.live.latest?.id`);
+    await page.evaluate('window.__mr = __xr.session');
+    const mrRevision = await active();
+    await writeFile(sky, skySource);
+    await next(mrRevision);
+    assert.ok(await page.evaluate(`__xr.session === __mr && !${app}.world.sky.mesh.visible && ${app}.world.engine.scene.background === null`));
+    assert.equal(openMessages, 1);
+    assert.equal(page.workers().length, 0);
+    assert.deepEqual(errors, []);
+    console.log('WristOS saved and applied a prop, rolled it back, rejected a stale source edit, and preserved passthrough during a live sky edit.');
+    const p95 = (values: number[]) => values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1].toFixed(1);
+    console.log(`Mock XR p95 save-to-swap ${p95(timings.map(t => t.buildMs + t.prepareMs + t.waitMs + t.commitMs))} ms, commit ${p95(timings.map(t => t.commitMs))} ms.`);
   } catch (error) {
     console.error(log);
     console.error(await page.evaluate(`(() => {

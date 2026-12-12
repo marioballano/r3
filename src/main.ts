@@ -34,6 +34,7 @@ import { XRMode } from './xr/xr';
 import { historyLabel } from './xr/wrist/tabs';
 import { hex, type FunctionsMsg, type InfoMsg } from './types';
 import { LiveWorld } from './live/client';
+import { LiveSource } from './live/source';
 
 const R2_COMMANDS = ['afl', 'aflj', 'afi', 'pdf', 'pd', 'px', 'pxw', 'pxq', 's', 'iz', 'izz', 'ii', 'iS', 'is', 'ie', 'iI', 'i', 'p=e', 'axt', 'axf', 'agf', 'agc', 'VV', 'iE', 'il', 'ir', '?v', 'f', 'fs', 'afn', 'afv', 'pds', 'pdc', 'ps', 'iZ'];
 
@@ -88,6 +89,7 @@ class App {
   /** the headset mode (WebXR) */
   xr: XRMode;
   live?: LiveWorld;
+  liveSource?: LiveSource;
   hud!: Hud;
   clippy!: Clippy;
   shell!: Shell;
@@ -121,6 +123,7 @@ class App {
   constructor() {
     this.world = new World(new Engine(document.getElementById('gl') as HTMLCanvasElement));
     if (import.meta.env.MODE === 'live') {
+      this.liveSource = new LiveSource();
       const notice = h('output', { class: 'live-notice', role: 'status' });
       notice.hidden = true;
       this.ui.append(notice);
@@ -136,6 +139,7 @@ class App {
       key: (key) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
       status: () => ({ sel: this.sel, seek: this.seek, depth: this.depth, ready: this.ready }),
       clippy: () => this.clippy ?? null,
+      live: () => this.live && this.liveSource ? { world: this.live, source: this.liveSource } : null,
       // WristOS
       openFn: (fi, site) => this.openFn(fi, site),
       goto: (addr) => this.goto(addr),
@@ -151,6 +155,19 @@ class App {
       back: () => this.back(),
       forward: () => this.forward(),
     });
+    if (this.liveSource) {
+      window.addEventListener('keydown', event => {
+        if (this.world.engine.presenting && this.xr.os.inSourceTab && this.liveSource?.key(event)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      }, true);
+      window.addEventListener('paste', event => {
+        if (!this.world.engine.presenting || !this.xr.os.inSourceTab || !this.liveSource?.editing) return;
+        const text = event.clipboardData?.getData('text/plain');
+        if (text) { this.liveSource.insert(text); event.preventDefault(); }
+      });
+    }
   }
 
   // =================================================================== boot

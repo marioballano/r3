@@ -4,6 +4,7 @@ import { hex } from '../../types';
 import { KeyLabels, Poker, readKeys, type KeyDef } from './keypad';
 import { Screen, type Frame, type Row } from './screen';
 import { isItem, TABS, type Item, type WristCtx } from './tabs';
+import { development } from './development';
 
 /**
  * WristOS: the little computer on the left glove's Power Glove keypad.
@@ -17,6 +18,7 @@ import { isItem, TABS, type Item, type WristCtx } from './tabs';
 
 const PANEL_W = 0.17;
 const PAGE = 9;
+const LIVE_TABS = [...TABS, development];
 
 /**
  * The screen's place in the `wrist-screen` node's frame (x thumb side, y up off the deck, z towards
@@ -63,6 +65,7 @@ export class WristOS {
   bright = 0;
   pinned = false;
   tab = 0;
+  get inSourceTab() { return this.tab === TABS.length; }
   private cursor = 0;
   private selKey = '';
   private labels: KeyLabels | null = null;
@@ -202,7 +205,8 @@ export class WristOS {
       this.dirty = false;
       return;
     }
-    const v = TABS[this.tab].view(c);
+    const tabs = c.live ? LIVE_TABS : TABS;
+    const v = tabs[this.tab].view(c);
     const items = v.items.filter(isItem);
     this.items = items;
     this.cursor = Math.max(0, Math.min(this.cursor, items.length - 1));
@@ -230,7 +234,7 @@ export class WristOS {
       k++;
     }
     const footer = items.length ? `◀▶ tab  ▲▼ move  A open  1-9 pick  ${pages > 1 ? `0 page ${page + 1}/${pages}` : ''}` : '◀▶ tab   B status   « » history   PROG pin';
-    const frame: Frame = { tabs: TABS.map((t) => t.name), tab: this.tab, rows, footer, hover: this.hover };
+    const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, hover: this.hover };
     const key = JSON.stringify(frame) + (this.pinned ? 'P' : '');
     if (key !== this.drawn) {
       this.drawn = key;
@@ -264,7 +268,10 @@ export class WristOS {
   }
 
   private setTab(i: number) {
-    this.tab = (i + TABS.length) % TABS.length;
+    const live = this.ctx().live;
+    const count = live ? LIVE_TABS.length : TABS.length;
+    this.tab = (i + count) % count;
+    if (live && !this.inSourceTab) live.source.editing = false;
     this.cursor = 0;
     this.hover = null;
     this.dirty = true;

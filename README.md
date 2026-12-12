@@ -334,11 +334,17 @@ Edit `rooms.world.ts` for room dimensions, corridor profiles, and finishes. Use 
 and `constellation.world.ts` for the graph materials.
 Add a `<name>.world.ts` file that exports a function returning a `PropsRecipe` to add instanced props. Delete the file to remove them.
 The build process publishes a revision that the current scene applies without reloading the page or reopening the binary.
-Build errors leave the last working appearance visible. See the [live editing plan](docs/live-world-reload.md) for the architecture and remaining stages.
+Build errors leave the last working appearance visible. See the [live editing plan](docs/live-world-reload.md) for the architecture and verification targets.
+
+In VR or MR, open **DEV** on WristOS to inspect revisions, pause or apply builds, roll back, or edit world source.
+For Wi-Fi, enter the pairing code printed by the server before opening source. The editor supports the wrist keys
+or a paired physical keyboard. Save to run the same compiler as a host-editor save. If the file changed on the host,
+WristOS reports the conflict so you can reopen the latest source.
 
 ```sh
 npm run typecheck
-npm run test:live                                   # compiler and facade reloads in a mocked headset with real r2
+npm run test:live                                   # live editing in mocked VR/MR with real r2
+R3_LIVE_STRESS=100 npm run test:live                 # repeat swaps and check renderer resource counts
 npx tsx scripts/wstest.ts /usr/bin/grep              # needs the server running
 npx tsx scripts/graphcheck.ts /usr/bin/ssh fcn.00062ee0   # call graph == r2's axtj/afxj
 npx tsx scripts/navtest.ts /usr/bin/ssh              # end-to-end navigation test (needs `npm run dev`)
