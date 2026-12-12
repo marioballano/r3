@@ -171,6 +171,8 @@ export class XRClippy {
   private raycaster = new THREE.Raycaster();
   private sphere = new THREE.Sphere();
   private tap = 0;
+  private lastBodyActivation = -Infinity;
+  private lastBodyTap = false;
   /** where the ray meets him or his bubble (world), if it does */
   rayPoint: THREE.Vector3 | null = null;
 
@@ -296,6 +298,18 @@ export class XRClippy {
     this.hover = null;
     this.rayPoint = null;
     this.tap = 0;
+    this.lastBodyActivation = -Infinity;
+    this.lastBodyTap = false;
+  }
+
+  private activateBody(clippy: ClippyVR, tap: boolean) {
+    if (tap) this.tap = 1;
+    const now = performance.now();
+    // Both hands and the native pinch can report the same poke.
+    if ((tap || this.lastBodyTap) && now - this.lastBodyActivation < 250) return;
+    this.lastBodyActivation = now;
+    this.lastBodyTap = tap;
+    clippy.talk();
   }
 
   touch(point: THREE.Vector3, radius: number, clippy: ClippyVR | null): TouchSurface | null {
@@ -306,10 +320,7 @@ export class XRClippy {
     if (normal.lengthSq() > (extent + radius) ** 2) return null;
     if (normal.lengthSq() > 0) normal.normalize();
     else normal.set(0, 1, 0);
-    return { key: this.root, point: center.addScaledVector(normal, extent), normal, use: () => {
-      this.tap = 1;
-      clippy.talk();
-    } };
+    return { key: this.root, point: center.addScaledVector(normal, extent), normal, use: () => this.activateBody(clippy, true) };
   }
 
   /** The pointing hand's ray: whether it is on him or his bubble (which then take it from the world). */
@@ -340,7 +351,7 @@ export class XRClippy {
   /** Trigger while pointing at him (talk) or at the bubble (next page). False if the ray is elsewhere. */
   click(clippy: ClippyVR | null): boolean {
     if (!this.hover || !clippy) return false;
-    if (this.hover === 'body') clippy.talk();
+    if (this.hover === 'body') this.activateBody(clippy, false);
     else if (this.bubble.pages > 1) this.turnPage();
     else clippy.holdBubble(6_000);
     return true;
