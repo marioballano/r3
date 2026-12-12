@@ -1328,7 +1328,7 @@ export class World {
 
   xrTouch(point: THREE.Vector3, radius: number): TouchSurface | null {
     if (this.placeholder || this.transitioning || this.rig.flying || this.rig.walkBlocked) return null;
-    if (this.passage) return null;
+    if (this.passage) return this.passage.route?.touch(point, radius) ?? null;
     if (this.view === 'interior') return this.room?.touch(point, radius, exit => this.ev.roomExit?.(exit, true)) ?? null;
     if (this.view !== 'city' || point.y < -radius) return null;
     let nearest: TouchSurface | null = null;

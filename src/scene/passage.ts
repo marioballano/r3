@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DEFAULT_ROOMS, EYE_HEIGHT, LiftDoors, WALK_RADIUS } from './interior';
 import type { RoomRecipe } from '../live/recipe';
 import type { DoorOpening } from './doorway';
+import type { TouchSurface } from './touch';
 
 export interface PassageEnd {
   eye: THREE.Vector3;
@@ -52,6 +53,17 @@ function corridorGeometry(positions: number[]) {
   return geometry;
 }
 
+function shellSection(distance: number, length: number, door: PassageEnd, style: RoomRecipe) {
+  const blend = 1 - THREE.MathUtils.smoothstep(distance, 0, Math.min(1.4, length / 2));
+  const doorWidth = door.radius ?? door.opening.halfWidth;
+  const doorHeight = door.radius ? EYE_HEIGHT + door.radius : door.opening.height;
+  return {
+    halfWidth: THREE.MathUtils.lerp(style.corridorWidth / 2, doorWidth + 0.035, blend),
+    height: THREE.MathUtils.lerp(style.corridorHeight, doorHeight + 0.035, blend),
+    curve: door.opening.arched ? doorWidth * blend : 0,
+  };
+}
+
 function corridorShell(path: THREE.Vector3[], start: PassageEnd, end: PassageEnd, color: THREE.Color, sampleLength: number, style: RoomRecipe) {
   const positions: number[] = [];
   const heights: number[] = [];
@@ -63,18 +75,12 @@ function corridorShell(path: THREE.Vector3[], start: PassageEnd, end: PassageEnd
     return { across: Math.cos(angle), inset: 1 - Math.sin(angle) };
   });
   const corners = ceiling.length + 2;
-  const blendDistance = Math.min(1.4, last * sampleLength / 2);
   for (const [i, point] of path.entries()) {
     const tangent = i === 0 ? start.outward : i === last ? end.outward.clone().negate()
       : path[i + 1].clone().sub(path[i - 1]).setY(0).normalize();
     const door = i <= last / 2 ? start : end;
-    const blend = 1 - THREE.MathUtils.smoothstep(Math.min(i, last - i) * sampleLength, 0, blendDistance);
     // Let the shell meet the full aperture behind the trim, then blend into the regular tunnel.
-    const doorWidth = door.radius ?? door.opening.halfWidth;
-    const doorHeight = door.radius ? EYE_HEIGHT + door.radius : door.opening.height;
-    const halfWidth = THREE.MathUtils.lerp(style.corridorWidth / 2, doorWidth + 0.035, blend);
-    const height = THREE.MathUtils.lerp(style.corridorHeight, doorHeight + 0.035, blend);
-    const curve = door.opening.arched ? doorWidth * blend : 0;
+    const { halfWidth, height, curve } = shellSection(Math.min(i, last - i) * sampleLength, last * sampleLength, door, style);
     const vertex = (across: number, rise: number) => {
       positions.push(point.x - tangent.z * across, point.y - EYE_HEIGHT + rise, point.z + tangent.x * across);
       heights.push(rise / height);
@@ -210,7 +216,7 @@ export class WalkPassage {
     return target.sub(eye).normalize();
   }
 
-  move(pos: THREE.Vector3): { floor: number; arrived?: boolean } {
+  private nearestSegment(pos: THREE.Vector3) {
     const last = this.path.length - 2;
     let best = Infinity;
     let step = Math.floor(this.progress);
@@ -225,6 +231,33 @@ export class WalkPassage {
       step = i;
       along = t;
     }
+    return { step, along };
+  }
+
+  touch(point: THREE.Vector3, radius: number): TouchSurface | null {
+    const end = this.path.length - 1;
+    const { step, along } = this.nearestSegment(point);
+    if ((step === 0 && along === 0 && this.beforeEntrance(point)) ||
+        (step === end - 1 && along === 1 && (point.x - this.end.eye.x) * this.end.outward.x + (point.z - this.end.eye.z) * this.end.outward.z < 0)) return null;
+    const center = this.path[step].clone().lerp(this.path[step + 1], along);
+    const progress = step + along;
+    const door = progress <= end / 2 ? this.start : this.end;
+    const { halfWidth, height, curve } = shellSection(Math.min(progress, end - progress) / this.samplesPerUnit, this.length, door, this.style);
+    const rise = point.y - center.y + EYE_HEIGHT;
+    if (rise < 0 || rise > height - curve) return null;
+    const a = this.path[step], b = this.path[step + 1];
+    const normal = new THREE.Vector3(a.z - b.z, 0, b.x - a.x).normalize();
+    const across = (point.x - center.x) * normal.x + (point.z - center.z) * normal.z;
+    if (Math.abs(Math.abs(across) - halfWidth) > radius) return null;
+    const surface = center.addScaledVector(normal, Math.sign(across) * halfWidth);
+    surface.y = point.y;
+    if (this.clipping?.some(plane => plane.distanceToPoint(surface) < 0)) return null;
+    return { key: this, point: surface, normal: normal.multiplyScalar(-Math.sign(across)) };
+  }
+
+  move(pos: THREE.Vector3): { floor: number; arrived?: boolean } {
+    const last = this.path.length - 2;
+    const { step, along } = this.nearestSegment(pos);
     this.progress = step + along;
     const center = this.path[step].clone().lerp(this.path[step + 1], along);
     const endpoint = step === 0 && along === 0 ? this.start : step === last && along === 1 ? this.end : null;
