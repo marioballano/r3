@@ -5,6 +5,7 @@ import { KeyLabels, Poker, readKeys, type KeyDef } from './keypad';
 import { Screen, type Frame, type Row } from './screen';
 import { isItem, TABS, type Item, type WristCtx } from './tabs';
 import { development } from './development';
+import type { TouchSurface } from '../../scene/touch';
 
 /**
  * WristOS: the little computer on the left glove's Power Glove keypad.
@@ -16,7 +17,7 @@ import { development } from './development';
  * one-line status otherwise (PROG keeps it on).
  */
 
-const PANEL_W = 0.17;
+const PANEL_W = 0.235;
 const PAGE = 9;
 const LIVE_TABS = [...TABS, development];
 
@@ -234,7 +235,7 @@ export class WristOS {
       k++;
     }
     const footer = items.length ? `◀▶ tab  ▲▼ move  A open  1-9 pick  ${pages > 1 ? `0 page ${page + 1}/${pages}` : ''}` : '◀▶ tab   B status   « » history   PROG pin';
-    const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, hover: this.hover };
+    const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover: this.hover };
     const key = JSON.stringify(frame) + (this.pinned ? 'P' : '');
     if (key !== this.drawn) {
       this.drawn = key;
@@ -308,12 +309,27 @@ export class WristOS {
   /** Trigger while the ray is on the screen: press what it points at. False if it isn't on the screen. */
   click(): boolean {
     if (!this.rayPoint) return false;
-    const h = this.hover;
+    this.activateRegion(this.hover);
+    return true;
+  }
+
+  touch(point: THREE.Vector3, radius: number): TouchSurface | null {
+    if (this.bright <= 0.55 || !this.screen.mesh.parent) return null;
+    const target = this.screen.touch(point, radius);
+    if (!target) return null;
+    return { key: this.screen, point: point.clone(), normal: target.normal, use: () => this.activateRegion(target.hit) };
+  }
+
+  private activateRegion(h: string | null) {
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
+    else if (h?.startsWith('page:')) {
+      const pages = Math.ceil(this.items.length / PAGE);
+      const page = Math.floor(this.cursor / PAGE);
+      this.cursor = ((page + Number(h.slice(5)) + pages) % pages) * PAGE;
+    }
     audio.blip(h ? 1180 : 400, 0.035, 'square', 0.025);
     this.dirty = true;
-    return true;
   }
 
   /** true when the ray is on something pressable (the laser turns magenta) */

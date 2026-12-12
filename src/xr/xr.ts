@@ -531,7 +531,8 @@ export class XRMode {
         const tips = hand.source.hand ? FINGERTIPS : FINGERTIPS.slice(0, 1);
         for (const finger of tips) {
           if (!this.gloves.jointWorld(hand.mount, finger, TIP)) continue;
-          hit = this.clippy.touch(TIP, radius, clippy) ?? this.world.xrTouch(TIP, radius);
+          hit = (hand.source.handedness === 'right' ? this.os.touch(TIP, this.S * 0.014) : null)
+            ?? this.clippy.touch(TIP, this.S * 0.014, clippy) ?? this.world.xrTouch(TIP, radius);
           if (hit) break;
         }
       }
@@ -775,8 +776,9 @@ export class XRMode {
       } else hand.flickArmed = true;
     }
     if (L >= 0) {
-      if (this.edge(L, 4)) this.app.key('c'); // X: constellation
-      if (this.edge(L, 5) && !walking) this.cycleScale(); // Y: world scale
+      const grip = this.gamepad(L)!.buttons[1]?.pressed;
+      if (this.edge(L, 4)) { if (grip) this.os.press('left'); else this.app.key('c'); }
+      if (this.edge(L, 5)) { if (grip) this.os.press('right'); else if (!walking) this.cycleScale(); }
       if (this.edge(L, 3) && !walking && st.sel !== null && this.world.view === 'city') this.app.key(String((st.depth % 3) + 1)); // stick click: focus depth
     }
     this.hands.forEach(h => this.aim(h));

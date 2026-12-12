@@ -26,6 +26,7 @@ export interface Frame {
   tab: number;
   rows: Row[];
   footer: string;
+  pages: boolean;
   /** hit id under the ray */
   hover: string | null;
 }
@@ -39,7 +40,7 @@ interface Region {
 }
 
 const W = 640;
-const H = 500;
+const H = 590;
 const MONO = '"JetBrains Mono", monospace';
 
 export class Screen {
@@ -51,7 +52,7 @@ export class Screen {
   private tex: THREE.CanvasTexture;
   private regions: Region[] = [];
 
-  constructor(metres: number) {
+  constructor(private metres: number) {
     this.canvas.width = W;
     this.canvas.height = H;
     this.g = this.canvas.getContext('2d')!;
@@ -74,6 +75,15 @@ export class Screen {
     const x = uv.x * W;
     const y = (1 - uv.y) * H;
     return this.regions.find((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1)?.id ?? null;
+  }
+
+  touch(point: THREE.Vector3, radius: number): { hit: string | null; normal: THREE.Vector3 } | null {
+    const local = this.mesh.worldToLocal(point.clone());
+    const depth = radius / this.mesh.getWorldScale(new THREE.Vector3()).x;
+    const u = local.x / this.metres + 0.5;
+    const v = local.y / (this.metres * this.aspect) + 0.5;
+    if (Math.abs(local.z) > depth || u < 0 || u > 1 || v < 0 || v > 1) return null;
+    return { hit: this.hit(new THREE.Vector2(u, v)), normal: new THREE.Vector3(0, 0, 1).transformDirection(this.mesh.matrixWorld) };
   }
 
   private glass(h: number) {
@@ -118,29 +128,28 @@ export class Screen {
     this.glass(H);
     g.textBaseline = 'middle';
 
-    // tab bar: logo, then the tabs
-    const barH = 58;
-    this.text('WRIST', 22, barH / 2 - 9, `800 17px Orbitron, sans-serif`, '#ff2bd6', 'rgba(255,43,214,0.9)');
-    this.text('OS', 22, barH / 2 + 10, `800 17px Orbitron, sans-serif`, '#00f0ff', 'rgba(0,240,255,0.8)');
-    // the tabs share what the logo leaves
-    const tw = Math.min(116, Math.floor((W - 100) / f.tabs.length));
-    const tx0 = W - 14 - tw * f.tabs.length;
+    // Two rows of full-cell hit targets leave room to poke or use a short ray.
+    const rowHeight = 49;
+    const columns = Math.ceil(f.tabs.length / 2);
+    const tw = (W - 28) / columns;
+    const barH = rowHeight * 2 + 10;
     f.tabs.forEach((t, i) => {
-      const x0 = tx0 + i * tw;
+      const x0 = 14 + (i % columns) * tw;
+      const y0 = 5 + Math.floor(i / columns) * rowHeight;
       const id = `tab:${i}`;
       const on = i === f.tab;
       if (on) {
         g.fillStyle = 'rgba(0, 240, 255, 0.85)';
-        g.fillRect(x0 + 3, 10, tw - 6, barH - 20);
+        g.fillRect(x0 + 3, y0 + 3, tw - 6, rowHeight - 6);
       } else if (f.hover === id) {
         g.strokeStyle = '#ff2bd6';
         g.lineWidth = 2;
-        g.strokeRect(x0 + 4, 11, tw - 8, barH - 22);
+        g.strokeRect(x0 + 4, y0 + 4, tw - 8, rowHeight - 8);
       }
       g.textAlign = 'center';
-      this.text(t, x0 + tw / 2, barH / 2 + 1, `700 15px Orbitron, sans-serif`, on ? '#0a041a' : f.hover === id ? '#ff2bd6' : '#7fdfff');
+      this.text(t, x0 + tw / 2, y0 + rowHeight / 2, `700 21px Orbitron, sans-serif`, on ? '#0a041a' : f.hover === id ? '#ff2bd6' : '#7fdfff');
       g.textAlign = 'left';
-      this.regions.push({ id, x0, y0: 0, x1: x0 + tw, y1: barH });
+      this.regions.push({ id, x0, y0, x1: x0 + tw, y1: y0 + rowHeight });
     });
     g.strokeStyle = 'rgba(0, 240, 255, 0.35)';
     g.lineWidth = 1;
@@ -201,7 +210,15 @@ export class Screen {
     g.moveTo(14, footY - 6.5);
     g.lineTo(W - 14, footY - 6.5);
     g.stroke();
-    this.text(f.footer, pad, footY + 10, `500 13px ${MONO}`, '#8f7fc4', 'transparent', W - pad * 2);
+    this.text(f.footer, pad, footY + 10, `500 14px ${MONO}`, '#8f7fc4', 'transparent', W - pad * 2 - (f.pages ? 110 : 0));
+    if (f.pages) {
+      g.textAlign = 'center';
+      this.text('◀', W - 102, footY + 11, `700 20px ${MONO}`, '#7fdfff');
+      this.text('▶', W - 41, footY + 11, `700 20px ${MONO}`, '#7fdfff');
+      g.textAlign = 'left';
+      this.regions.push({ id: 'page:-1', x0: W - 133, y0: footY - 5, x1: W - 72, y1: H });
+      this.regions.push({ id: 'page:1', x0: W - 72, y0: footY - 5, x1: W - 10, y1: H });
+    }
     this.tex.needsUpdate = true;
   }
 
