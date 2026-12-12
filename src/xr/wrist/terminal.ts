@@ -57,7 +57,7 @@ export class WristTerminal {
 
   key(e: KeyboardEvent): boolean {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
-    if (e.key === 'Enter' && !e.repeat) void this.submit();
+    if (e.key === 'Enter') { if (!e.repeat) void this.submit(); }
     else if (e.key === 'Backspace') this.draft = this.draft.slice(0, -1);
     else if (e.key === 'ArrowUp') this.recall(-1);
     else if (e.key === 'ArrowDown') this.recall(1);

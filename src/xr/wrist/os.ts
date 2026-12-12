@@ -77,6 +77,8 @@ export class WristOS {
   private readonly poker = new Poker();
   private readonly raycaster = new THREE.Raycaster();
   private hover: string | null = null;
+  private tapArmed = false;
+  private lastTap = -Infinity;
   /** where the ray meets the screen (world), if it does */
   rayPoint: THREE.Vector3 | null = null;
   private flash = new Map<string, number>();
@@ -113,6 +115,8 @@ export class WristOS {
     this.beam.removeFromParent();
     this.setKeypad(null);
     this.bright = 0;
+    this.tapArmed = false;
+    this.lastTap = -Infinity;
     this.ray(null);
     this.dirty = true;
   }
@@ -330,17 +334,29 @@ export class WristOS {
   }
 
   /** Trigger while the ray is on the screen: press what it points at. False if it isn't on the screen. */
-  click(): boolean {
+  click(fromPokingHand = false): boolean {
     if (!this.rayPoint) return false;
-    this.activateRegion(this.hover);
+    if (!fromPokingHand || performance.now() - this.lastTap > 220) this.activateRegion(this.hover);
     return true;
   }
 
-  touch(point: THREE.Vector3, radius: number): TouchSurface | null {
-    if (this.bright <= 0.55 || !this.visible) return null;
-    const target = this.screen.touch(point, radius);
-    if (!target) return null;
-    return { key: this.screen, point: point.clone(), normal: target.normal, use: () => this.activateRegion(target.hit) };
+  touch(point: THREE.Vector3 | null): TouchSurface | null {
+    if (!point || this.bright <= 0.55 || !this.visible) {
+      this.tapArmed = false;
+      return null;
+    }
+    // Measure front approach and release in screen-local metres at every world scale.
+    const { depth, hit } = this.screen.fingertip(point);
+    if (depth >= 0.024) this.tapArmed = true;
+    if (depth < -0.016) this.tapArmed = false;
+    if (!this.tapArmed || depth > 0.011) return null;
+    this.tapArmed = false;
+    if (!hit) return null;
+    const normal = new THREE.Vector3(0, 0, 1).transformDirection(this.screen.mesh.matrixWorld);
+    return { key: this.screen, point: point.clone(), normal, use: () => {
+      this.lastTap = performance.now();
+      this.activateRegion(hit);
+    } };
   }
 
   private activateRegion(h: string | null) {

@@ -78,13 +78,12 @@ export class Screen {
     return this.regions.find((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1)?.id ?? null;
   }
 
-  touch(point: THREE.Vector3, radius: number): { hit: string | null; normal: THREE.Vector3 } | null {
+  fingertip(point: THREE.Vector3) {
     const local = this.mesh.worldToLocal(point.clone());
-    const depth = radius / this.mesh.getWorldScale(new THREE.Vector3()).x;
     const u = local.x / this.metres + 0.5;
     const v = local.y / (this.metres * this.aspect) + 0.5;
-    if (Math.abs(local.z) > depth || u < 0 || u > 1 || v < 0 || v > 1) return null;
-    return { hit: this.hit(new THREE.Vector2(u, v)), normal: new THREE.Vector3(0, 0, 1).transformDirection(this.mesh.matrixWorld) };
+    const hit = u >= 0 && u <= 1 && v >= 0 && v <= 1 ? this.hit(new THREE.Vector2(u, v)) : null;
+    return { depth: local.z, hit };
   }
 
   private glass(h: number) {

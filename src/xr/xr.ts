@@ -532,10 +532,12 @@ export class XRMode {
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
     // WristOS: glance, pokes with the right index fingertip, screen refresh
     const right = this.hands.find((h) => h.source?.handedness === 'right');
-    const tip = right && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) ? TIP : null;
+    const touchEnabled = !this.swim.active && !this.follow && !this.world.transitioning;
+    const tip = touchEnabled && right && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) ? TIP : null;
     this.os.update(dt, this.headWorld(), tip);
+    const wristTouch = this.os.touch(tip);
     this.clippy.update(dt, this.engine.time, this.headLocal, this.headLocalQ, this.headWorld(), this.app.clippy());
-    this.touchHands(dt);
+    this.touchHands(dt, touchEnabled, wristTouch);
     this.updatePointers();
     this.renderer.xr.updateCamera(this.head);
     this.cullingFrustum();
@@ -551,18 +553,17 @@ export class XRMode {
     });
   }
 
-  private touchHands(dt: number) {
+  private touchHands(dt: number, enabled: boolean, wristTouch: TouchSurface | null) {
     const clippy = this.app.clippy();
     const radius = Math.min(1.8, this.S * 0.014);
     for (const [i, hand] of this.hands.entries()) {
-      let hit: TouchSurface | null = null;
-      if (hand.source && !this.swim.active && !this.follow && !this.world.transitioning) {
+      let hit = hand.source?.handedness === 'right' ? wristTouch : null;
+      if (hand.source && enabled && !hit) {
         // A controller grip is already a closed hand. Use the pointing finger to poke with it.
         const tips = hand.source.hand ? FINGERTIPS : FINGERTIPS.slice(0, 1);
         for (const finger of tips) {
           if (!this.gloves.jointWorld(hand.mount, finger, TIP)) continue;
-          hit = (hand.source.handedness === 'right' && finger === 'index-finger-tip' ? this.os.touch(TIP, this.S * 0.014) : null)
-            ?? this.clippy.touch(TIP, this.S * 0.014, clippy) ?? this.world.xrTouch(TIP, radius);
+          hit = this.clippy.touch(TIP, this.S * 0.014, clippy) ?? this.world.xrTouch(TIP, radius);
           if (hit) break;
         }
       }
@@ -898,7 +899,7 @@ export class XRMode {
     if (!hand.aiming) return;
     this.active = i;
     this.routePointer(hand);
-    if (this.os.click()) return this.pulse(i, 0.25, 15);
+    if (this.os.click(!!hand.source.hand && hand.source.handedness === 'right')) return this.pulse(i, 0.25, 15);
     if (this.clippy.click(this.app.clippy())) return this.pulse(i, 0.3, 20);
     this.pulse(i, 0.4, 25);
     this.gloves.select(hand.mount);
