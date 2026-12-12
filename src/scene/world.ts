@@ -3,6 +3,7 @@ import { LiveFacade } from '../live/facade';
 import { LiveScenery } from '../live/scenery';
 import { LiveProps } from '../live/props';
 import { LiveTextures } from '../live/textures';
+import { boxTouch, type TouchSurface } from './touch';
 import { equalShaders, readShaders, validateGraphShader } from '../live/shader-recipe';
 import type { CityRecipe, PreparedWorld, RoomRecipe } from '../live/recipe';
 import { panelShaders } from '../world/control-flow.world';
@@ -74,10 +75,11 @@ export interface WorldEvents {
   click?: (p: Pick | null) => void;
   dbl?: (p: Pick | null) => void;
   caption?: (text: string, sub?: string) => void;
-  enterTower?: (tower: Tower) => void;
+  enterTower?: (tower: Tower, quick?: boolean) => void;
+  touchTower?: (tower: Tower) => void;
   previewTower?: (tower: Tower) => void;
   previewStrings?: (tower: Tower) => Promise<void>;
-  roomExit?: (exit: RoomExit) => void;
+  roomExit?: (exit: RoomExit, quick?: boolean) => void;
   roomChanged?: (room: BlockRoom) => void;
   walkHint?: (tower: Tower | null, exit?: RoomExit) => void;
   /** walk's cursor: captured (crosshair), free and waiting for a click, or neither */
@@ -1290,6 +1292,30 @@ export class World {
     const pick = this.pickNow();
     this.lastXrSelect = { pick, t: now, hand };
     this.ev.click?.(pick);
+  }
+
+  xrTouch(point: THREE.Vector3, radius: number): TouchSurface | null {
+    if (this.placeholder || this.transitioning || this.rig.flying || this.rig.walkBlocked) return null;
+    if (this.passage) return null;
+    if (this.view === 'interior') return this.room?.touch(point, radius, exit => this.ev.roomExit?.(exit, true)) ?? null;
+    if (this.view !== 'city' || point.y < -radius) return null;
+    let nearest: TouchSurface | null = null;
+    let distance = Infinity;
+    const min = new THREE.Vector3();
+    const max = new THREE.Vector3();
+    for (const tower of this.nearbyTowers(point, Math.ceil(radius / (this.city?.spacing ?? CELL)))) {
+      const half = tower.width / 2;
+      const { x, z } = tower.pos;
+      const hit = boxTouch(point, radius, min.set(x - half, 0, z - half), max.set(x + half, tower.height, z + half));
+      if (!hit) continue;
+      const d = hit.point.distanceToSquared(point);
+      if (d >= distance) continue;
+      distance = d;
+      const door = this.rig.mode === 'walk' && hit.normal.z > 0.8 && Math.abs(hit.point.x - x) < archHalfWidthAt(hit.point.y, STREET_ARCH.halfWidth, STREET_ARCH.height);
+      nearest = { ...hit, key: tower, use: door ? () => this.ev.enterTower?.(tower, true)
+        : this.rig.mode !== 'walk' ? () => this.ev.touchTower?.(tower) : undefined };
+    }
+    return nearest;
   }
 
   /** Collision for the WebXR rig (same rules as the drone). */

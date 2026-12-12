@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { WristDevelopment } from './wrist/development';
+import { HandTouch } from './touch';
+import type { TouchSurface } from '../scene/touch';
 import type { World, Pick } from '../scene/world';
 import { globals } from '../shaders/common';
 import { audio } from '../audio/audio';
@@ -56,6 +58,7 @@ interface Hand {
   dot: THREE.Mesh;
   aim: THREE.Ray;
   aiming: boolean;
+  touch: HandTouch;
   pressed: boolean[];
   flickArmed: boolean;
 }
@@ -81,6 +84,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const FORWARD = new THREE.Vector3(0, 0, -1);
 const TIP = new THREE.Vector3();
 const KNUCKLE = new THREE.Vector3();
+const FINGERTIPS = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip', 'thumb-tip'] as const;
 const yawOf = (q: THREE.Quaternion) => {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
   return Math.atan2(-f.x, -f.z);
@@ -197,7 +201,8 @@ export class XRMode {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
-      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pressed: [], flickArmed: true };
+      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false,
+        touch: new HandTouch(this.engine.scene), pressed: [], flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
       hand.laser.name = `xr-laser-${i}`;
@@ -216,6 +221,7 @@ export class XRMode {
         hand.source = null;
         hand.laser.visible = false;
         hand.dot.visible = false;
+        hand.touch.clear();
         this.gloves.detach(hand.mount);
         hand.pressed.length = 0;
         if (i === this.active) this.active = this.hands.findIndex(candidate => candidate.source !== null);
@@ -318,6 +324,7 @@ export class XRMode {
     this.rig.visible = false;
     this.tip.mesh.visible = false;
     this.clippy.hide();
+    for (const hand of this.hands) hand.touch.clear();
     const live = this.app.live?.();
     if (live) live.source.editing = false;
     world.xrRay = null;
@@ -498,6 +505,7 @@ export class XRMode {
     const tip = right && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) ? TIP : null;
     this.os.update(dt, this.headWorld(), tip);
     this.clippy.update(dt, this.engine.time, this.headLocal, this.headLocalQ, this.headWorld(), this.app.clippy());
+    this.touchHands(dt);
     this.updatePointers();
     this.renderer.xr.updateCamera(this.head);
     this.cullingFrustum();
@@ -511,6 +519,29 @@ export class XRMode {
       else this.gloves.update(dt, h.mount, h.source.gamepad, hover);
       this.gloves.aimForearm(dt, h.mount, this.headLocal, this.headLocalQ);
     });
+  }
+
+  private touchHands(dt: number) {
+    const clippy = this.app.clippy();
+    const radius = Math.min(1.8, this.S * 0.014);
+    for (const [i, hand] of this.hands.entries()) {
+      let hit: TouchSurface | null = null;
+      if (hand.source && !this.follow && !this.world.transitioning) {
+        // A controller grip is already a closed hand. Use the pointing finger to poke with it.
+        const tips = hand.source.hand ? FINGERTIPS : FINGERTIPS.slice(0, 1);
+        for (const finger of tips) {
+          if (!this.gloves.jointWorld(hand.mount, finger, TIP)) continue;
+          hit = this.clippy.touch(TIP, radius, clippy) ?? this.world.xrTouch(TIP, radius);
+          if (hit) break;
+        }
+      }
+      if (hand.touch.update(dt, hit, this.S)) {
+        this.gloves.select(hand.mount);
+        this.pulse(i, 0.23, 16);
+        audio.blip(615, 0.045, 'triangle', 0.065);
+        hit?.use?.();
+      }
+    }
   }
 
   /**

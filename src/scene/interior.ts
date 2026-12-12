@@ -8,6 +8,7 @@ import { doorFrameGeometry, archHalfWidthAt, STREET_ARCH, wallAboveArch, type Do
 import { addByteRain } from './byterain';
 import defaultRooms from '../world/rooms.world';
 import type { RoomRecipe } from '../live/recipe';
+import { boxTouch, type TouchSurface } from './touch';
 
 export const EYE_HEIGHT = 1.55;
 export const WALK_RADIUS = 0.32;
@@ -373,6 +374,38 @@ export class BlockRoom {
   }
 
   get floorY() { return this.group.position.y; }
+
+  touch(point: THREE.Vector3, radius: number, useExit: (exit: RoomExit) => void): TouchSurface | null {
+    const local = point.clone().sub(this.group.position);
+    for (const exit of this.exits) {
+      const { x, y, z, nx, nz, opening } = exit;
+      const dx = local.x - x;
+      const dz = local.z - z;
+      const distance = dx * nx + dz * nz;
+      if (Math.abs(distance) > radius) continue;
+      const across = nx ? dz : dx;
+      const height = local.y - y + EYE_HEIGHT;
+      const fits = exit.radius ? Math.hypot(across, local.y - y) < exit.radius : height >= 0 && height <= opening.height &&
+        Math.abs(across) < (opening.arched ? archHalfWidthAt(height, opening.halfWidth, opening.height) : opening.halfWidth);
+      if (!fits) continue;
+      const normal = new THREE.Vector3(-nx, 0, -nz);
+      return { key: exit, point: point.clone().addScaledVector(normal, distance), normal, use: () => useExit(exit) };
+    }
+    if (this.zeroGravity) {
+      local.y -= EYE_HEIGHT;
+      const distance = local.length();
+      if (!distance || Math.abs(distance - this.halfDepth) > radius) return null;
+      const normal = local.normalize().negate();
+      const at = this.group.position.clone().addScaledVector(normal, -this.halfDepth);
+      at.y += EYE_HEIGHT;
+      return { key: this, point: at, normal };
+    }
+    const contact = boxTouch(local, radius, new THREE.Vector3(-this.halfWidth, 0, -this.halfDepth),
+      new THREE.Vector3(this.halfWidth, this.design.height, this.halfDepth), true);
+    if (!contact) return null;
+    contact.point.add(this.group.position);
+    return { ...contact, key: this };
+  }
 
   private destination(edge: Edge) {
     const type = edge.kind === 'case' && !this.zeroGravity ? 'SLIDE  ' : '';

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { TouchSurface } from '../scene/touch';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ClippyFigure } from '../scene/clippy';
 import type { ClippyVR } from '../ui/clippy';
@@ -169,6 +170,7 @@ export class XRClippy {
   private hover: 'body' | 'bubble' | null = null;
   private raycaster = new THREE.Raycaster();
   private sphere = new THREE.Sphere();
+  private tap = 0;
   /** where the ray meets him or his bubble (world), if it does */
   rayPoint: THREE.Vector3 | null = null;
 
@@ -238,7 +240,8 @@ export class XRClippy {
     const listening = !!clippy?.isListening;
     const body = figure.body;
     body.lookAt(eye);
-    body.rotateX(0.08 + 0.05 * Math.sin(t * 1.7));
+    this.tap = Math.max(0, this.tap - dt * 3);
+    body.rotateX(0.08 + 0.05 * Math.sin(t * 1.7) + this.tap * 0.28);
     body.rotateZ(0.08 * Math.sin(t * 1.1));
     body.scale.setScalar(SIZE * (0.6 + 0.4 * this.arrival) * (this.hover === 'body' ? 1.08 : 1));
     if (clippy?.reaction && clippy.reaction !== this.reaction) {
@@ -250,7 +253,7 @@ export class XRClippy {
 
     // a ring around him while he listens (pulsing), faint while you point at him
     const ringMat = this.ring.material as THREE.MeshBasicMaterial;
-    ringMat.opacity = damp(ringMat.opacity, listening ? 0.55 + 0.35 * Math.sin(t * 6) : this.hover === 'body' ? 0.35 : 0, 10, dt);
+    ringMat.opacity = damp(ringMat.opacity, listening ? 0.55 + 0.35 * Math.sin(t * 6) : Math.max(this.tap, this.hover === 'body' ? 0.35 : 0), 10, dt);
     ringMat.color.set(listening ? 0xff2bd6 : 0x00f0ff);
     this.ring.visible = ringMat.opacity > 0.01;
     this.ring.lookAt(eye);
@@ -292,6 +295,21 @@ export class XRClippy {
     this.root.position.set(0, 0, 0);
     this.hover = null;
     this.rayPoint = null;
+    this.tap = 0;
+  }
+
+  touch(point: THREE.Vector3, radius: number, clippy: ClippyVR | null): TouchSurface | null {
+    if (!clippy || !this.root.visible || this.arrival < 0.5) return null;
+    const center = this.root.getWorldPosition(new THREE.Vector3());
+    const extent = this.root.getWorldScale(new THREE.Vector3()).x * HIT_RADIUS;
+    const normal = point.clone().sub(center);
+    if (normal.lengthSq() > (extent + radius) ** 2) return null;
+    if (normal.lengthSq() > 0) normal.normalize();
+    else normal.set(0, 1, 0);
+    return { key: this.root, point: center.addScaledVector(normal, extent), normal, use: () => {
+      this.tap = 1;
+      clippy.talk();
+    } };
   }
 
   /** The pointing hand's ray: whether it is on him or his bubble (which then take it from the world). */

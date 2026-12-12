@@ -283,10 +283,11 @@ class App {
       click: (p) => this.onClick(p),
       dbl: (p) => this.onDbl(p),
       caption: (a, b) => this.hud.caption(a, b),
-      enterTower: (tower) => this.enterTower(tower),
+      enterTower: (tower, quick) => this.enterTower(tower, quick),
+      touchTower: tower => { if (this.ready && !this.busy) this.select(tower.fnIndex, { fly: false, inspect: false }); },
       previewTower: (tower) => this.previewTower(tower),
       previewStrings: (tower) => this.previewStrings(tower),
-      roomExit: (exit) => this.takeRoomExit(exit),
+      roomExit: (exit, quick) => this.takeRoomExit(exit, quick),
       roomChanged: room => this.roomMapSidebar.show(this.world.view === 'interior' ? room : null),
       enterCity: city => {
         if (!this.ready || this.busy || this.shell.isOpen) return false;
