@@ -71,6 +71,7 @@ export class City {
   spacing = CELL;
   layoutRevision = 0;
   get baseSpacing() { return this.spacing / this.design.spacing; }
+  get streetScale() { return WALK_CELL / this.baseSpacing; }
   labels: LabelField | null = null;
   private aHi: THREE.InstancedBufferAttribute;
   private aRole: THREE.InstancedBufferAttribute;
@@ -289,16 +290,21 @@ export class City {
     this.spacing = spacing;
     this.footprintRadius = 0;
     const m = new THREE.Matrix4();
+    const bounds = this.mesh.boundingBox ??= new THREE.Box3();
+    bounds.makeEmpty();
+    const corner = new THREE.Vector3();
     this.towers.forEach((t, i) => {
       const [x, z] = this.cells[i];
       t.pos.set(x * spacing, 0, z * spacing);
       this.mesh.setMatrixAt(i, m.makeScale(t.width, t.height, t.width).setPosition(t.pos));
       this.footprintRadius = Math.max(this.footprintRadius, t.pos.length() + spacing);
+      const half = t.width / 2;
+      bounds.expandByPoint(corner.set(t.pos.x - half, 0, t.pos.z - half));
+      bounds.expandByPoint(corner.set(t.pos.x + half, t.height, t.pos.z + half));
     });
     this.radius = Math.max(60, this.footprintRadius);
     this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.computeBoundingSphere();
-    this.mesh.computeBoundingBox();
+    bounds.getBoundingSphere(this.mesh.boundingSphere ??= new THREE.Sphere());
     this.material.uniforms.uCityR.value = this.radius;
     const labelPosition = new THREE.Vector3();
     this.labelTowers.forEach((t, i) => this.labels?.setPosition(i, labelPosition.set(t.pos.x, t.height + 2.4, t.pos.z)));
@@ -311,7 +317,7 @@ export class City {
   }
 
   streetPosition(tower: Tower) {
-    return tower.pos.clone().multiplyScalar(WALK_CELL / this.baseSpacing);
+    return tower.pos.clone().multiplyScalar(this.streetScale);
   }
 
   private static width(fn: Fn, design: CityRecipe) {
@@ -323,16 +329,19 @@ export class City {
   }
 
   prepareDesign(design: CityRecipe) {
+    const before = this.design;
+    const reflow = design.layout !== before.layout || design.spacing !== before.spacing || design.width !== before.width || design.height !== before.height;
     const cells = design.layout === this.design.layout ? this.cells : City.layout(this.towers.length, design.layout);
-    const widths = this.towers.map(t => City.width(t.fn, design));
-    const heights = this.towers.map(t => City.height(t.fn, design));
+    const widths = reflow ? this.towers.map(t => City.width(t.fn, design)) : [];
+    const heights = reflow ? this.towers.map(t => City.height(t.fn, design)) : [];
     const geometry = design.taper === this.design.taper ? null : towerGeometry(design.taper);
     return {
       position: (fi: number, frac = 0) => {
         const index = this.byFn.get(fi);
         if (index === undefined) return null;
         const [x, z] = cells[index];
-        return new THREE.Vector3(x * CELL * design.spacing, Math.max(0.4, heights[index] * (1 - frac * 0.97)), z * CELL * design.spacing);
+        const height = heights[index] ?? this.towers[index].height;
+        return new THREE.Vector3(x * CELL * design.spacing, Math.max(0.4, height * (1 - frac * 0.97)), z * CELL * design.spacing);
       },
       discard() { geometry?.dispose(); },
       commit: () => {
@@ -345,6 +354,7 @@ export class City {
           this.mesh.geometry = geometry;
           old.dispose();
         }
+        if (!reflow) return;
         const sizes = this.mesh.geometry.getAttribute('aSize');
         this.maxHeight = 10;
         this.towers.forEach((tower, i) => {

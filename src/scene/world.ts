@@ -392,14 +392,12 @@ export class World {
     const entrances = this.entrances;
     if (!city || !entrances) return;
     this.grid.clear();
-    for (const tower of city.towers) {
+    const matrix = new THREE.Matrix4();
+    for (const [i, tower] of city.towers.entries()) {
       const key = this.streetCell(tower.pos);
       const cell = this.grid.get(key);
       if (cell) cell.push(tower);
       else this.grid.set(key, [tower]);
-    }
-    const matrix = new THREE.Matrix4();
-    for (const [i, tower] of city.towers.entries()) {
       const z = tower.pos.z + tower.width / 2 + 0.055;
       entrances.setMatrixAt(i, matrix.makeTranslation(tower.pos.x, 0, z));
     }
@@ -862,11 +860,7 @@ export class World {
         this.cityDesign = design;
         if (!city || !anchorsChanged) return;
         updateArcs?.();
-        if (this.doorNames) {
-          this.doorNames.group.removeFromParent();
-          this.doorNames.dispose();
-          this.doorNames = null;
-        }
+        this.doorNames?.reposition(city);
         this.refreshStreetLayout(city);
         if (street) this.showStreetLevel();
         this.hovered = null;

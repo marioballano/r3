@@ -199,13 +199,15 @@ try {
     await page.evaluate(`(async () => {
       const a = ${app}, w = a.world;
       const tower = [...w.city.towers].sort((a, b) => b.pos.lengthSq() - a.pos.lengthSq())[0];
+      w.startStreet(tower);
       await a.exclusive(() => a.openRoom(tower.fnIndex, undefined, 'quick'));
     })()`);
     await wait(`${app}.world.view === 'interior' && ${app}.world.rig.mode === 'walk'`);
     await page.evaluate(`(() => {
       const w = ${app}.world, r = w.room;
       Object.assign(__liveBefore, { room: r, roomOrigin: r.group.position.clone(), eye: w.engine.camera.position.clone().sub(r.group.position),
-        layout: w.city.layoutRevision, streetMesh: w.city.mesh.geometry, arcMesh: w.arcs.mesh });
+        layout: w.city.layoutRevision, streetMesh: w.city.mesh.geometry, arcMesh: w.arcs.mesh,
+        streetAtlas: w.doorNames.group.children[0].material.uniforms.uText.value });
       const frame = w.cameraFrame();
       void w.rig.flyTo(frame.pos, frame.target, 60);
     })()`);
@@ -218,7 +220,8 @@ try {
       const w = ${app}.world, b = __liveBefore, r = w.room;
       const eye = w.engine.camera.position.clone().sub(r.group.position);
       return r === b.room && r.group.position.distanceTo(b.roomOrigin) > 0.05 && eye.distanceTo(b.eye) < 0.08 &&
-        w.city.layoutRevision === b.layout + 1 && w.city.mesh.geometry !== b.streetMesh && w.arcs.mesh === b.arcMesh;
+        w.city.layoutRevision === b.layout + 1 && w.city.mesh.geometry !== b.streetMesh && w.arcs.mesh === b.arcMesh &&
+        w.doorNames.group.children[0].material.uniforms.uText.value === b.streetAtlas;
     })()`), 'City layout moved the room and preserved the local viewpoint');
     await writeFile(city, citySource);
     revision = await next(revision);
