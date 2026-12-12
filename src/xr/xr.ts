@@ -10,6 +10,7 @@ import { hex } from '../types';
 import { TextPanel } from './panel';
 import { Gloves } from './hands/gloves';
 import { StreetGesture } from './hands/streetGesture';
+import { Swim } from './hands/swim';
 import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
 import type { ClippyVR } from '../ui/clippy';
@@ -61,6 +62,7 @@ interface Hand {
   dot: THREE.Mesh;
   aim: THREE.Ray;
   aiming: boolean;
+  swimPinch: boolean;
   touch: HandTouch;
   pressed: boolean[];
   flickArmed: boolean;
@@ -140,6 +142,7 @@ function dotMesh() {
 export class XRMode {
   readonly terminal = new WristTerminal((command, write, cols) => this.app.command(command, write, cols));
   private readonly streetGesture = new StreetGesture();
+  private readonly swim = new Swim();
   private engine;
   private renderer;
   private rig = new THREE.Group();
@@ -206,7 +209,7 @@ export class XRMode {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
-      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false,
+      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, swimPinch: false,
         touch: new HandTouch(this.engine.scene), pressed: [], flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
@@ -227,6 +230,8 @@ export class XRMode {
         hand.laser.visible = false;
         hand.dot.visible = false;
         hand.touch.clear();
+        hand.swimPinch = false;
+        this.swim.reset();
         this.gloves.detach(hand.mount);
         hand.pressed.length = 0;
         if (i === this.active) this.active = this.hands.findIndex(candidate => candidate.source !== null);
@@ -331,6 +336,7 @@ export class XRMode {
     this.clippy.hide();
     this.os.unmount();
     this.streetGesture.reset();
+    this.swim.reset();
     for (const hand of this.hands) hand.touch.clear();
     const live = this.app.live?.();
     if (live) live.source.editing = false;
@@ -535,7 +541,7 @@ export class XRMode {
     const radius = Math.min(1.8, this.S * 0.014);
     for (const [i, hand] of this.hands.entries()) {
       let hit: TouchSurface | null = null;
-      if (hand.source && !this.follow && !this.world.transitioning) {
+      if (hand.source && !this.swim.active && !this.follow && !this.world.transitioning) {
         // A controller grip is already a closed hand. Use the pointing finger to poke with it.
         const tips = hand.source.hand ? FINGERTIPS : FINGERTIPS.slice(0, 1);
         for (const finger of tips) {
@@ -640,6 +646,28 @@ export class XRMode {
     if (Math.abs(this.turnRate) > 0.002) this.place(this.headWorld(), this.headYaw() + this.turnRate * dt);
   }
 
+  private swimWrist(side: 'left' | 'right'): THREE.Vector3 | undefined {
+    const hand = this.hands.find(h => h.source?.handedness === side);
+    if (!hand?.source) return;
+    if (!hand.source.hand) return hand.grip.visible && hand.source.gamepad?.buttons[1]?.pressed ? hand.grip.position : undefined;
+    const { wrist, 'thumb-tip': thumb, 'middle-finger-tip': middle } = hand.tracked.joints;
+    hand.swimPinch = !!(hand.tracked.visible && wrist?.visible && thumb?.visible && middle?.visible &&
+      thumb.position.distanceToSquared(middle.position) <= (hand.swimPinch ? 0.043 : 0.026) ** 2);
+    if (hand.swimPinch) return wrist?.position;
+  }
+
+  private swimTarget(dt: number, speed: number, planar: boolean) {
+    const w = this.world;
+    const blocked = this.blink || this.follow || w.transitioning || w.rig.flying || w.rig.walkBlocked || w.roomMap
+      || (!this.swim.active && (this.os.hovering || this.clippy.hovering));
+    if (blocked) {
+      this.swim.reset();
+      return this.swim.velocity;
+    }
+    return this.swim.update(dt, this.swimWrist('left'), this.swimWrist('right'), this.headLocalQ, planar)
+      .applyQuaternion(this.rig.quaternion).multiplyScalar(speed);
+  }
+
   private locomotion(dt: number) {
     if (this.world.rig.mode === 'walk') return this.walkLocomotion(dt);
     this.lastEye = null;
@@ -664,6 +692,8 @@ export class XRMode {
       if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3;
     }
     want.multiplyScalar(speed * boost);
+    const swim = this.swimTarget(dt, speed * 0.7, false);
+    if (this.swim.active && want.lengthSq() < 1e-6) want.copy(swim);
     this.vel.lerp(want, 1 - Math.exp(-dt * 8));
     if (this.vel.lengthSq() < 1e-6 * speed * speed) return;
     if (this.follow) {
@@ -715,6 +745,8 @@ export class XRMode {
       const s = this.stick(this.gamepad(R)!);
       if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3 * WALK;
     }
+    const swim = this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity);
+    if (this.swim.active && want.lengthSq() < 1e-6) want.copy(swim);
     if (busy) this.vel.set(0, 0, 0);
     else this.vel.lerp(want, 1 - Math.exp(-dt * 10));
     const startX = this.rig.position.x;
@@ -765,7 +797,7 @@ export class XRMode {
     const st = this.app.status();
     const walking = this.world.rig.mode === 'walk';
     const inside = walking && this.world.view === 'interior';
-    if (!st.ready || walking || this.follow || this.world.transitioning || this.os.hovering || this.clippy.hovering) this.streetGesture.reset();
+    if (!st.ready || walking || this.swim.active || this.follow || this.world.transitioning || this.os.hovering || this.clippy.hovering) this.streetGesture.reset();
     else {
       const tracked = (side: 'left' | 'right') => this.hands.find(h => h.source?.hand && h.source.handedness === side)?.tracked;
       if (this.streetGesture.update(dt, tracked('left'), tracked('right'), this.headLocal, this.headLocalQ)) this.app.street();
@@ -844,7 +876,7 @@ export class XRMode {
 
   private onSelect(i: number) {
     const hand = this.hands[i];
-    if (!hand?.source) return;
+    if (!hand?.source || this.swim.active) return;
     this.aim(hand);
     if (!hand.aiming) return;
     this.active = i;
