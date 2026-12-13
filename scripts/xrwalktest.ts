@@ -89,10 +89,14 @@ try {
       const start = target.clone();
       start.x += ${offset};
       start.z -= door.nz * 2;
-      w.rig.place(start, target.clone().setX(start.x));
+      const grabbing = '${side}' === 'grab';
+      if (grabbing) {
+        const at = room.spawn().pos;
+        w.rig.place(at, target);
+      } else w.rig.place(start, target.clone().setX(start.x));
       const expected = door.destination?.block.addr;
       const input = y => {
-        if ('${side}' === 'crawl') return;
+        if ('${side}' === 'crawl' || grabbing) return;
         if ('${side}' !== 'hand') return __xr.stick('${side}', 0, y);
         const h = xr.hands.find(h => h.source.handedness === 'right');
         if (y) for (let i = 0; i < 15; i++) xr.before(1 / 60);
@@ -105,14 +109,27 @@ try {
       let blockedCast = false;
       input(-1);
       for (let i = 0; i < 1440 && w.room === room; i++) {
-        if ('${side}' === 'crawl') {
+        if (grabbing || '${side}' === 'crawl') {
           for (const h of xr.hands) {
-            const z = -0.32 + (h.source.handedness === 'left' ? 1 : -1) * 0.13 * Math.sin(i * 0.15);
+            const left = h.source.handedness === 'left';
+            const phase = (i + (left ? 0 : 24)) % 48;
+            const held = phase < 18;
+            const z = grabbing ? -0.52 + Math.min(phase, 18, 48 - phase) * 0.018
+              : -0.32 + (left ? 1 : -1) * 0.13 * Math.sin(i * 0.15);
+            if (grabbing) {
+              const pinch = h.source.hand.get('thumb-tip').pose;
+              const tip = h.source.hand.get('index-finger-tip').pose;
+              pinch[0] = held ? tip[0] : tip[0] * 0.6;
+              pinch[2] = held ? tip[2] : tip[2] + 0.08;
+              h.tracked.joints.wrist.visible = phase < 27 || phase > 43;
+            }
             const delta = z - h.source.hand.get('wrist').pose[2];
             for (const [name, space] of h.source.hand) {
               space.pose[2] += delta;
               h.tracked.joints[name].position.fromArray(space.pose);
             }
+            if (grabbing && phase === 0) __xr.select(h.source.handedness, ['selectstart']);
+            if (grabbing && phase === 18) __xr.select(h.source.handedness, ['select','selectend']);
           }
         }
         xr.before(1 / 60);
@@ -122,6 +139,15 @@ try {
         if (w.rig.walkBlocked) await new Promise(resolve => setTimeout(resolve, 5));
       }
       input(0);
+      if (grabbing) {
+        for (const h of xr.hands) {
+          __xr.select(h.source.handedness, ['selectend']);
+          h.tracked.joints.wrist.visible = true;
+          const thumb = h.source.hand.get('thumb-tip').pose;
+          thumb[0] = h.source.handedness === 'left' ? -0.1 : 0.1;
+          h.tracked.joints['thumb-tip'].position.fromArray(thumb);
+        }
+      }
       if ('${side}' === 'hand' && !blockedCast) throw new Error('expected a blocked jump arc in the corridor');
       return { expected, actual: w.room.block.addr, corridor, eye: xr.headWorld().toArray(), target: target.toArray(), inPassage: w.inPassage };
     })()`);
@@ -149,6 +175,8 @@ try {
     return __xr.frames;
   })()`);
   await page.waitForFunction('__xr.frames > ' + (frame + 3));
+  await walk('TRUE', 'grab', 0);
+  await walk('BACK', 'grab', 0);
   await walk('FALSE', 'crawl', -0.89);
   await walk('BACK', 'crawl', 0.89);
   await page.evaluate(`__xr.track('right', {

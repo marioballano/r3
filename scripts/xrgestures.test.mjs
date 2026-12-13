@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { Vector3, Quaternion, Ray } from 'three';
 import { indexPinch, swimGrip } from '../src/xr/hands/grasp.ts';
 import { Thumbstick } from '../src/xr/hands/thumbstick.ts';
+import { Crawl } from '../src/xr/hands/crawl.ts';
 import { Swim } from '../src/xr/hands/swim.ts';
 import { StreetGesture } from '../src/xr/hands/streetGesture.ts';
 import { SceneGesture, panGain, travelGain } from '../src/xr/hands/sceneGesture.ts';
@@ -248,4 +249,44 @@ test('staggered open pulls work even without overlapping recovery, then stop', (
   for (let i = 0; i < 45; i++) step();
   assert.ok(!swim.active);
   assert.equal(swim.velocity.length(), 0);
+});
+
+test('hand-over-hand walking accepts a single pinch and intermittent recovery tracking', () => {
+  const aim = new Vector3(0, 0, -1);
+  for (const hz of [60, 72, 90, 120]) {
+    const crawl = new Crawl();
+    const l = new Vector3(-0.2, 1, -0.5), r = new Vector3(0.2, 1, -0.5);
+    const step = (left, right, pinch, corridor) => crawl.update(1 / hz, aim, left, right, pinch, false, corridor);
+    for (let i = 0; i < hz / 3; i++) {
+      l.z += 0.6 / hz;
+      step(l, undefined, true, false);
+    }
+    assert.ok(crawl.active && crawl.power > 0.6);
+    for (let i = 0; i < hz / 2; i++) step(undefined, r, false, false);
+    assert.ok(!crawl.active);
+    for (let i = 0; i < hz / 3; i++) {
+      r.z += 0.5 / hz;
+      step(undefined, r, false, false);
+    }
+    assert.ok(crawl.power > 0.5);
+    step(undefined, undefined, false, true);
+    assert.ok(!crawl.active);
+    for (let i = 0; i < hz / 3; i++) {
+      l.y -= 0.6 / hz;
+      step(l, undefined, false, true);
+    }
+    assert.ok(crawl.power > 0.25);
+  }
+});
+
+test('a lone reach or wrist reacquisition cannot start walking in a room', () => {
+  const crawl = new Crawl(), aim = new Vector3(0, 0, -1), l = new Vector3(-0.2, 1, -0.4);
+  for (let i = 0; i < 50; i++) {
+    l.z += 0.005;
+    crawl.update(0.01, aim, l, undefined, false, false, false);
+    assert.equal(crawl.power, 0);
+  }
+  l.z += 0.3;
+  crawl.update(0.01, aim, l, undefined, true, false, true);
+  assert.equal(crawl.power, 0);
 });

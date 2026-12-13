@@ -11,6 +11,7 @@ import { Gloves } from './hands/gloves';
 import { StreetGesture } from './hands/streetGesture';
 import { SceneGesture, panGain, travelGain } from './hands/sceneGesture';
 import { Swim } from './hands/swim';
+import { Crawl } from './hands/crawl';
 import { ThumbPad, Thumbstick } from './hands/thumbstick';
 import { HandTeleport } from './hands/teleport';
 import { indexPinch, openWrist, swimGrip } from './hands/grasp';
@@ -168,6 +169,7 @@ export class XRMode {
   readonly terminal = new WristTerminal((command, write, cols) => this.app.command(command, write, cols));
   private readonly streetGesture = new StreetGesture();
   private readonly swim = new Swim();
+  private readonly crawl = new Crawl();
   private readonly thumbstick = new Thumbstick();
   private readonly thumbPad = new ThumbPad();
   private readonly castRay = new THREE.Ray();
@@ -294,6 +296,7 @@ export class XRMode {
         hand.objectPinched = false;
         hand.grabTrackedAt = 0;
         hand.clippyTouch = 'none';
+        this.crawl.reset();
         this.swim.reset();
         this.gloves.detach(hand.mount);
         hand.pressed.length = 0;
@@ -616,6 +619,7 @@ export class XRMode {
     if (!this.scenePinch && !this.thumbBusy) {
       this.hands.forEach((hand, i) => this.updateObjectGrab(hand, i));
     }
+    this.updateCrawl(dt);
     if (this.os.visible || this.grabOwner !== null) {
       this.corridorFacing = 0;
       this.scenePinch = null;
@@ -624,7 +628,7 @@ export class XRMode {
       this.vel.set(0, 0, 0);
       this.turnRate = 0;
       this.lastEye = null;
-    } else if (!this.updateScenePinch(dt)) {
+    } else if (this.crawl.active || !this.updateScenePinch(dt)) {
       this.smoothTurn(dt);
       this.locomotion(dt);
     }
@@ -924,7 +928,7 @@ export class XRMode {
   }
 
   private get gestureBusy() {
-    return this.thumbBusy || this.grabOwner !== null || !!this.scenePinch || this.swim.active;
+    return this.crawl.active || this.thumbBusy || this.grabOwner !== null || !!this.scenePinch || this.swim.active;
   }
 
   private consumeSelects() {
@@ -938,7 +942,7 @@ export class XRMode {
   private canUseThumb(hand: Hand) {
     const w = this.world;
     return !!hand.source?.hand && hand.source.handedness === 'right' && hand.tracked.visible && !hand.selectDown &&
-      !this.os.visible && this.grabOwner === null && !this.scenePinch && !this.swim.active &&
+      !this.os.visible && this.grabOwner === null && !this.scenePinch && !this.swim.active && !this.crawl.active &&
       !this.follow && !w.rig.flying && !w.transitioning && !w.roomMap;
   }
 
@@ -1024,6 +1028,35 @@ export class XRMode {
     const target = -Math.sign(x) * TURN_RATE * input ** 1.4;
     this.turnRate = THREE.MathUtils.lerp(this.turnRate, target, 1 - Math.exp(-dt * 16));
     if (Math.abs(this.turnRate) > 0.002) this.place(this.headWorld(), this.headYaw() + this.turnRate * dt);
+  }
+
+  private updateCrawl(dt: number) {
+    const w = this.world;
+    if (w.rig.mode !== 'walk' || w.roomMap || w.rig.flying || this.follow || w.transitioning || this.blink ||
+        this.os.visible || this.grabOwner !== null || this.scenePinch || this.thumbBusy || w.rig.walkBlocked) {
+      this.crawl.reset();
+      return;
+    }
+    const left = this.hands.find(h => h.source?.handedness === 'left' && h.source.hand);
+    const right = this.hands.find(h => h.source?.handedness === 'right' && h.source.hand);
+    const wrist = (h?: Hand) => {
+      const joint = h?.tracked.joints.wrist;
+      if (!h?.tracked.visible || !joint?.visible) return;
+      const offset = this.swimOffset.subVectors(joint.position, this.headLocal);
+      if (offset.y < -1.1 || offset.y > 0.4) return;
+      return joint.position;
+    };
+    const grabL = !!(left?.objectPinched || left?.selectDown);
+    const grabR = !!(right?.objectPinched || right?.selectDown);
+    // Two simultaneous pinches still start a pan. An established hand-over-hand pull
+    // can overlap the next grab briefly without switching to zoom or twist.
+    if (grabL && grabR && !this.crawl.active) return this.crawl.reset();
+    const forward = this.swimHeading.copy(FORWARD).applyQuaternion(this.headLocalQ).setY(0).normalize();
+    this.crawl.update(dt, forward, wrist(left), wrist(right), grabL, grabR, w.inCorridor);
+    if (this.crawl.active) {
+      this.consumeSelects();
+      this.swim.reset();
+    }
   }
 
   private swimWrist(side: 'left' | 'right'): THREE.Vector3 | undefined {
@@ -1278,6 +1311,7 @@ export class XRMode {
         else if (radius <= 0.14) want.set(0, 0, amount * WALK).applyAxisAngle(UP, this.headYaw());
       }
       if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
+      else if (this.crawl.active) want.copy(this.swimHeading).applyQuaternion(this.rig.quaternion).multiplyScalar(WALK * this.crawl.power);
       else want.copy(this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity && !canLift));
     } else if (this.thumbBusy) {
       this.swim.reset();
@@ -1590,7 +1624,7 @@ export class XRMode {
     return {
       view: w.view,
       scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
-      motion: this.scenePinch ? 'PAN, TURN AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
+      motion: this.crawl.active ? 'CRAWL ACTIVE' : this.scenePinch ? 'PAN, TURN AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
       walking,
       inside,
       roomMap: w.roomMap,
