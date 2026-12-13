@@ -243,7 +243,7 @@ face buttons.
 | Hand movement | Action |
 |---|---|
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
-| Pinch both index fingers to their thumbs | Move both hands together to drag the scene. Spread them apart to zoom in or bring them together to zoom out. |
+| Pinch both index fingers to their thumbs | Move both hands sideways together to rotate. Spread them apart to zoom in or bring them together to zoom out. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
 | Sweep both open hands outward and back, then reach forward again | Swim where you look. The forward reach recovers the stroke. |
 | Make two loose fists or pinch each thumb to its middle finger, then pull back or push forward | Swim forward or backward. |

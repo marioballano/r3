@@ -43,8 +43,9 @@ const EYE_PX = 1400;
 const TARGET_HZ = 90;
 const TURN_RATE = THREE.MathUtils.degToRad(100);
 const SWIM_TURN_RATE = THREE.MathUtils.degToRad(75);
-const PINCH_PAN_GAIN = 3;
-const PINCH_ZOOM_GAIN = 2.2;
+const PINCH_YAW_GAIN = THREE.MathUtils.degToRad(55);
+const PINCH_YAW_RATE = THREE.MathUtils.degToRad(42);
+const PINCH_ZOOM_GAIN = 4;
 
 export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
@@ -84,10 +85,12 @@ interface Hand {
 interface ScenePinch {
   midpoint: THREE.Vector3;
   span: number;
-  handDepth: number;
   pivot: THREE.Vector3;
   eyeOffset: THREE.Vector3;
-  headOffset: THREE.Vector3;
+  headPosition: THREE.Vector3;
+  right: THREE.Vector3;
+  rigYaw: number;
+  yaw: number;
   scale: number;
   maxScale: number;
 }
@@ -177,7 +180,7 @@ export class XRMode {
   private readonly leftPinch = new THREE.Vector3();
   private readonly rightPinch = new THREE.Vector3();
   private readonly pinchMidpoint = new THREE.Vector3();
-  private readonly pinchPan = new THREE.Vector3();
+  private readonly pinchDrag = new THREE.Vector3();
   private readonly pinchPosition = new THREE.Vector3();
   private engine;
   private renderer;
@@ -910,7 +913,6 @@ export class XRMode {
     if (!grip) {
       if (span < 0.13) return false;
       const direction = mid.clone().sub(this.headLocal);
-      const handDepth = Math.max(0.3, direction.length());
       if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ);
       direction.normalize().applyQuaternion(this.rig.quaternion);
       const eye = this.headWorld();
@@ -918,8 +920,9 @@ export class XRMode {
       const depth = Math.max(0.8 * this.S, overview.target.clone().sub(eye).dot(direction));
       const pivot = w.xrNavigationAnchor(new THREE.Ray(eye, direction), depth, this.S * 0.24);
       this.scenePinch = {
-        midpoint: mid.clone(), span, handDepth, pivot, eyeOffset: eye.sub(pivot),
-        headOffset: this.headLocal.clone().applyQuaternion(this.rig.quaternion),
+        midpoint: mid.clone(), span, pivot, eyeOffset: eye.sub(pivot), headPosition: this.headLocal.clone(),
+        right: new THREE.Vector3(1, 0, 0).applyAxisAngle(UP, yawOf(this.headLocalQ)),
+        rigYaw: yawOf(this.rig.quaternion), yaw: 0,
         scale: this.S, maxScale: Math.max(this.S, overview.S * 4),
       };
       for (const hand of this.hands) hand.scenePinchSelect = true;
@@ -937,8 +940,8 @@ export class XRMode {
     // Pivot around the point under the grips. On a table the model scales; in VR the viewer dollies.
     const distance = grip.eyeOffset.length();
     const spread = Math.log(span / grip.span);
-    // Keep fine adjustments direct and amplify a deliberate spread or drag.
-    const zoomGain = THREE.MathUtils.lerp(1, PINCH_ZOOM_GAIN, THREE.MathUtils.smoothstep(Math.abs(spread), 0.04, 0.28));
+    // Keep a small adjustment gentle while making it possible to zoom in a single gesture.
+    const zoomGain = THREE.MathUtils.lerp(1.5, PINCH_ZOOM_GAIN, THREE.MathUtils.smoothstep(Math.abs(spread), 0.025, 0.22));
     let ratio = Math.exp(-spread * zoomGain);
     if (!walking && this.scaleMode === 'table') {
       this.S = THREE.MathUtils.clamp(grip.scale * ratio, 1, grip.maxScale);
@@ -948,13 +951,24 @@ export class XRMode {
       const minDistance = Math.min(distance, this.S * 0.35);
       ratio = Math.max(minDistance / Math.max(distance, 0.001), ratio);
     }
-    this.pinchPan.subVectors(mid, grip.midpoint).applyQuaternion(this.rig.quaternion);
-    const panGain = THREE.MathUtils.lerp(1, PINCH_PAN_GAIN, THREE.MathUtils.smoothstep(this.pinchPan.length(), 0.02, 0.11));
-    const position = this.pinchPosition.copy(grip.pivot).addScaledVector(grip.eyeOffset, ratio)
-      .addScaledVector(grip.headOffset, -this.S)
-      .addScaledVector(this.pinchPan, -Math.max(this.S, distance * ratio / grip.handDepth) * panGain);
-    if (walking) this.movePinchOnFoot(position, dt);
-    else {
+    const drag = this.pinchDrag.subVectors(mid, grip.midpoint);
+    const sideways = drag.dot(grip.right);
+    drag.addScaledVector(grip.right, -sideways);
+    const targetYaw = Math.sign(sideways) * Math.max(0, Math.abs(sideways) - 0.018) * PINCH_YAW_GAIN;
+    const turn = THREE.MathUtils.clamp((targetYaw - grip.yaw) * (1 - Math.exp(-dt * 8)), -PINCH_YAW_RATE * dt, PINCH_YAW_RATE * dt);
+    grip.yaw += turn;
+    const position = this.pinchPosition.copy(grip.eyeOffset).multiplyScalar(ratio);
+    if (walking) {
+      // Turn around the current eye in tight spaces and use the normal walk collisions for zoom.
+      if (turn) this.place(this.headWorld(), this.headYaw() + turn);
+      position.add(grip.pivot);
+      position.addScaledVector(drag.applyAxisAngle(UP, grip.rigYaw), -this.S);
+      position.addScaledVector(this.pinchDrag.copy(grip.headPosition).applyQuaternion(this.rig.quaternion), -this.S);
+      this.movePinchOnFoot(position, dt);
+    } else {
+      this.rig.quaternion.setFromAxisAngle(UP, grip.rigYaw + grip.yaw);
+      position.applyAxisAngle(UP, grip.yaw).add(grip.pivot);
+      position.addScaledVector(drag.add(grip.headPosition).applyQuaternion(this.rig.quaternion), -this.S);
       this.rig.position.copy(position);
       if (this.scaleMode !== 'table' && w.view === 'city') {
         const eye = this.headWorld();
@@ -1404,7 +1418,7 @@ export class XRMode {
     return {
       view: w.view,
       scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
-      motion: this.scenePinch ? 'PAN AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
+      motion: this.scenePinch ? 'ROTATE AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
       walking,
       inside,
       roomMap: w.roomMap,

@@ -242,7 +242,7 @@ const help: Tab = {
       head: [
         { text: 'HANDS', style: 'group' },
         { text: 'Point and pinch index to thumb to select', style: 'dim' },
-        { text: 'Two index pinches: drag · spread to zoom in', style: 'dim' },
+        { text: 'Two index pinches: slide to turn · spread to zoom', style: 'dim' },
         { text: 'Close WristOS to swim', style: 'dim' },
         { text: 'Open hands: sweep back to swim where you look', style: 'dim' },
         { text: 'Bring open hands forward to recover the stroke', style: 'dim' },
