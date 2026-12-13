@@ -240,19 +240,17 @@ const help: Tab = {
         ];
     return {
       head: [
-        { text: 'HANDS', style: 'group' },
+        { text: 'HANDS · CLOSE WRISTOS TO MOVE', style: 'group' },
         { text: 'Point and pinch index to thumb to select', style: 'dim' },
+        { text: 'Right thumb on index: tap to cast/land · swipe to turn', style: 'dim' },
         { text: 'Two index pinches: slide to turn · spread to zoom', style: 'dim' },
-        { text: 'Close WristOS to swim', style: 'dim' },
-        { text: 'Open hands: sweep back to swim where you look', style: 'dim' },
-        { text: 'Bring open hands forward to recover the stroke', style: 'dim' },
+        { text: 'Open hands: sweep back to swim · reach forward to reset', style: 'dim' },
         { text: 'Close both hands for reverse and precise steering', style: 'dim' },
         { text: c.walking ? 'Touch a door or point and pinch to use it' : 'Hold both hands open, then lower them for street', style: 'dim' },
         { text: 'CONTROLLERS', style: 'group' },
         ...lines.filter(Boolean).map((text): Row => ({ text, style: 'dim' })),
         { text: 'WRIST OS', style: 'group' },
-        { text: 'Tap the screen or point and pinch', style: 'dim' },
-        { text: 'Pinch the title bar to move the panel', style: 'dim' },
+        { text: 'Tap or aim and pinch · grab title bar to move', style: 'dim' },
         { text: 'Tap your left forearm to open or close WristOS', style: 'dim' },
       ],
       items: [],

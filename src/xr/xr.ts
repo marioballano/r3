@@ -10,6 +10,8 @@ import { TextPanel } from './panel';
 import { Gloves } from './hands/gloves';
 import { StreetGesture } from './hands/streetGesture';
 import { Swim } from './hands/swim';
+import { Thumbstick } from './hands/thumbstick';
+import { HandTeleport } from './hands/teleport';
 import { closedHand, fingerPinch, openWrist } from './hands/grasp';
 import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
@@ -46,6 +48,8 @@ const SWIM_TURN_RATE = THREE.MathUtils.degToRad(75);
 const PINCH_YAW_GAIN = THREE.MathUtils.degToRad(55);
 const PINCH_YAW_RATE = THREE.MathUtils.degToRad(42);
 const PINCH_ZOOM_GAIN = 4;
+const THUMB_TURN = THREE.MathUtils.degToRad(26);
+const THUMB_TURN_TIME = 0.30;
 
 export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
@@ -71,6 +75,7 @@ interface Hand {
   selectDown: boolean;
   scenePinched: boolean;
   scenePinchSelect: boolean;
+  thumbSelect: boolean;
   wristTarget: string | null;
   swimPinch: boolean;
   objectPinched: boolean;
@@ -172,6 +177,11 @@ export class XRMode {
   readonly terminal = new WristTerminal((command, write, cols) => this.app.command(command, write, cols));
   private readonly streetGesture = new StreetGesture();
   private readonly swim = new Swim();
+  private readonly thumbstick = new Thumbstick();
+  private readonly teleport = new HandTeleport();
+  private readonly headRight = new THREE.Vector3();
+  private teleportAiming = false;
+  private thumbTurn: { elapsed: number; angle: number } | null = null;
   private readonly swimDirection = new THREE.Vector3();
   private readonly swimHeading = new THREE.Vector3();
   private readonly swimOffset = new THREE.Vector3();
@@ -212,7 +222,7 @@ export class XRMode {
   // flight following
   private follow = false;
   private followHead = new THREE.Vector3();
-  private blink: { t: number; turn: number; done: boolean } | null = null;
+  private blink: { t: number; turn: number; done: boolean; landing?: THREE.Vector3 } | null = null;
   private vig = 0;
   private vel = new THREE.Vector3();
   /** fade back in after a teleport (uBlink) */
@@ -247,14 +257,14 @@ export class XRMode {
     rig.add(this.tip.mesh);
     this.clippy = new XRClippy(this.renderer);
     rig.add(this.clippy.root, this.os.screen.mesh);
-    this.engine.scene.add(rig);
+    this.engine.scene.add(rig, this.teleport.root);
 
     for (let i = 0; i < 2; i++) {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
       const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pinchUntilFrame: 0, swimPinch: false,
-        selectDown: false, scenePinched: false, scenePinchSelect: false, wristTarget: null,
+        selectDown: false, scenePinched: false, scenePinchSelect: false, thumbSelect: false, wristTarget: null,
         objectPinched: false, grabSelect: false, grabTrackedAt: 0, clippyTouch: 'none',
         touch: new HandTouch(this.engine.scene), pressed: [], flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
@@ -271,6 +281,7 @@ export class XRMode {
       });
       ctl.addEventListener('disconnected', () => {
         if (hand.source?.handedness === 'left') this.os.setKeypad(null);
+        if (hand.source?.handedness === 'right') this.cancelThumbstick();
         this.clippy.releaseGrab(i);
         this.os.releaseGrab(i);
         hand.source = null;
@@ -278,7 +289,7 @@ export class XRMode {
         hand.dot.visible = false;
         hand.aiming = false;
         hand.pinchUntilFrame = 0;
-        hand.selectDown = hand.scenePinched = hand.scenePinchSelect = false;
+        hand.selectDown = hand.scenePinched = hand.scenePinchSelect = hand.thumbSelect = false;
         hand.wristTarget = null;
         this.scenePinch = null;
         hand.touch.clear();
@@ -295,6 +306,8 @@ export class XRMode {
       });
       ctl.addEventListener('selectstart', () => {
         if (!hand.source?.hand) return;
+        hand.thumbSelect = this.thumbOwns(hand) || (this.canUseThumb(hand) && this.thumbstick.matches(hand.tracked));
+        if (hand.thumbSelect) return;
         hand.selectDown = true;
         hand.scenePinchSelect = !!this.scenePinch;
         hand.wristTarget = null;
@@ -423,12 +436,13 @@ export class XRMode {
     this.armContact = false;
     this.streetGesture.reset();
     this.swim.reset();
+    this.cancelThumbstick();
     this.scenePinch = null;
     this.swimLift = 0;
     for (const hand of this.hands) {
       hand.touch.clear();
       hand.pinchUntilFrame = 0;
-      hand.selectDown = hand.scenePinched = hand.scenePinchSelect = false;
+      hand.selectDown = hand.scenePinched = hand.scenePinchSelect = hand.thumbSelect = false;
       hand.wristTarget = null;
       hand.objectPinched = false;
       hand.grabSelect = false;
@@ -501,6 +515,7 @@ export class XRMode {
 
   private setScale(s: Scale, keepEye = true) {
     this.scenePinch = null;
+    this.cancelThumbstick();
     const eye = this.headWorld();
     const yaw = this.headYaw();
     this.scaleMode = s;
@@ -555,6 +570,7 @@ export class XRMode {
     if (!this.renderer.xr.isPresenting || this.scaleMode === 'table') return;
     this.follow = false;
     this.scenePinch = null;
+    this.cancelThumbstick();
     this.vel.set(0, 0, 0);
     this.lastEye = null;
     this.swimLift = 0;
@@ -579,11 +595,14 @@ export class XRMode {
     if (this.world.view !== this.lastView) {
       this.lastView = this.world.view;
       this.scenePinch = null;
+      this.cancelThumbstick();
       if (this.scaleMode === 'table') this.placeTable();
     }
     // walk mode re-enables the orbit controls when it ends; in a headset they stay off
     if (this.engine.controls.enabled) this.engine.controls.enabled = false;
     this.updateBlink(dt);
+    const right = this.hands.find(hand => hand.source?.handedness === 'right' && hand.source.hand);
+    this.updateThumbstick(right, dt);
     if (this.os.visible) {
       this.scenePinch = null;
       this.swim.reset();
@@ -592,11 +611,12 @@ export class XRMode {
       this.lastEye = null;
       this.hands.forEach((hand, i) => this.updateObjectGrab(hand, i));
     } else if (!this.updateScenePinch(dt)) {
-      this.hands.forEach((hand, i) => this.updateObjectGrab(hand, i));
+      this.hands.forEach((hand, i) => { if (!this.thumbOwns(hand)) this.updateObjectGrab(hand, i); });
       this.smoothTurn(dt);
       this.locomotion(dt);
     }
     this.rig.updateMatrixWorld(true);
+    if (right && this.teleportAiming && !this.thumbstick.contact) this.updateTeleportPreview(right);
     this.os.update();
     // the virtual camera follows the head, except while a flight is driving it
     const cam = this.engine.camera;
@@ -632,7 +652,7 @@ export class XRMode {
     const touchEnabled = this.os.visible || (!this.scenePinch && !this.swim.active && !this.follow && !this.world.transitioning);
     const toggled = this.touchForearm(touchEnabled);
     this.clippy.update(dt, this.engine.time, this.headLocal, this.headLocalQ, this.headWorld(), this.app.clippy());
-    this.touchHands(dt, touchEnabled && !toggled);
+    this.touchHands(dt, touchEnabled && !toggled && !this.teleportAiming && !this.thumbstick.contact && !this.blink?.landing);
     this.gloves.setPanelOrder(this.os.visible ? this.os.screen.mesh.renderOrder + 1 : 0);
     this.updatePointers();
     this.renderer.xr.updateCamera(this.head);
@@ -681,6 +701,7 @@ export class XRMode {
 
   private toggleWrist() {
     this.os.toggle(this.headLocal, this.headLocalQ);
+    this.cancelThumbstick();
     for (const hand of this.hands) hand.wristTarget = null;
     audio.blip(this.os.visible ? 810 : 440, 0.07, 'triangle', 0.065);
   }
@@ -829,6 +850,15 @@ export class XRMode {
       if (!b.done) {
         b.done = true;
         const eye = this.headWorld();
+        if (b.landing && !this.world.transitioning && !this.world.rig.walkBlocked && !this.world.inPassage) {
+          eye.copy(b.landing).y += this.headLocal.y * this.S;
+          if (this.world.xrTeleportBlocked(eye) || this.world.xrTeleportBlocked(b.landing)) this.headWorld(eye);
+          else {
+            this.lastEye = null;
+            this.swimLift = 0;
+            this.vel.set(0, 0, 0);
+          }
+        }
         this.place(eye, this.headYaw() + b.turn);
       }
       u.value = Math.max(0, 1 - (b.t - OUT) / IN);
@@ -850,7 +880,78 @@ export class XRMode {
     return this.hands.findIndex((h) => h.source?.handedness === hand && h.source.gamepad);
   }
 
+  private thumbOwns(hand: Hand) {
+    return !!hand.source?.hand && hand.source.handedness === 'right' && !this.os.visible &&
+      (this.teleportAiming || this.thumbstick.contact || !!this.blink?.landing);
+  }
+
+  private canUseThumb(hand: Hand) {
+    const w = this.world;
+    return !!hand.source?.hand && hand.source.handedness === 'right' && hand.tracked.visible && !hand.selectDown &&
+      !this.os.visible && this.grabOwner === null && !this.scenePinch && !this.swim.active &&
+      !this.follow && !w.rig.flying && !w.rig.walkBlocked && !w.transitioning && !w.roomMap && !w.inPassage;
+  }
+
+  private cancelThumbstick() {
+    this.thumbstick.reset();
+    this.teleport.hide();
+    this.teleportAiming = false;
+    this.thumbTurn = null;
+    if (this.blink?.landing) this.blink = null;
+  }
+
+  private updateThumbstick(hand: Hand | undefined, dt: number) {
+    if (this.blink?.landing) return;
+    if (!hand || !this.canUseThumb(hand)) return this.cancelThumbstick();
+    const held = this.thumbstick.contact;
+    this.headRight.set(1, 0, 0).applyQuaternion(this.headLocalQ).setY(0).normalize();
+    const gesture = this.thumbstick.update(hand.tracked, this.headRight, dt);
+    if (!held && this.thumbstick.contact) {
+      hand.pinchUntilFrame = 0;
+      hand.objectPinched = false;
+      this.world.clearXrSelection();
+    }
+    if (!gesture) return;
+    if (gesture !== 'tap') {
+      this.thumbTurn = { elapsed: 0, angle: gesture === 'left' ? THUMB_TURN : -THUMB_TURN };
+      return;
+    }
+
+    if (!this.teleportAiming) {
+      this.teleportAiming = true;
+      this.vel.set(0, 0, 0);
+      audio.blip(740, 0.06, 'triangle', 0.07);
+      return;
+    }
+    if (this.teleport.valid) {
+      this.blink = { t: 0, turn: 0, done: false, landing: this.teleport.landing.clone() };
+      this.thumbTurn = null;
+      audio.blip(940, 0.07, 'triangle', 0.07);
+    }
+    this.teleportAiming = false;
+    this.teleport.hide();
+  }
+
+  private updateTeleportPreview(hand: Hand) {
+    this.aim(hand);
+    const w = this.world;
+    if (!hand.aiming || !hand.tracked.joints['index-finger-tip']?.visible) return this.teleport.hide();
+    const floor = w.rig.mode === 'walk' && !w.rig.zeroGravity ? w.rig.walkFloor - EYE_HEIGHT
+      : w.view === 'city' ? Math.max(0, this.rig.position.y) : this.rig.position.y;
+    this.teleport.update(hand.aim, w, floor, this.headLocal.y * this.S, this.S, this.scaleMode === 'table');
+  }
+
   private smoothTurn(dt: number) {
+    const turn = this.thumbTurn;
+    if (turn && dt > 0) {
+      const before = THREE.MathUtils.smoothstep(turn.elapsed, 0, THUMB_TURN_TIME);
+      turn.elapsed += dt;
+      const angle = turn.angle * (THREE.MathUtils.smoothstep(turn.elapsed, 0, THUMB_TURN_TIME) - before);
+      this.place(this.headWorld(), this.headYaw() + angle);
+      this.turnRate = angle / dt;
+      if (turn.elapsed >= THUMB_TURN_TIME) this.thumbTurn = null;
+      return;
+    }
     const gp = this.gamepad(this.side('right'));
     const flow = this.world.view === 'function' && gp?.buttons[1]?.pressed;
     if (!gp || flow || this.blink || this.follow || this.world.transitioning || this.world.rig.walkBlocked) {
@@ -886,6 +987,7 @@ export class XRMode {
   private sceneGrip(side: 'left' | 'right', out: THREE.Vector3) {
     const h = this.hands.find(hand => hand.source?.hand && hand.source.handedness === side);
     if (!h) return false;
+    if (this.thumbOwns(h)) return h.scenePinched = false;
     const joints = h.tracked.joints;
     const thumb = joints['thumb-tip'], index = joints['index-finger-tip'], middle = joints['middle-finger-tip'];
     h.scenePinched = !!(h.tracked.visible && thumb?.visible && index?.visible && (h.selectDown ||
@@ -1001,7 +1103,8 @@ export class XRMode {
 
   private swimTarget(dt: number, speed: number, planar: boolean) {
     const w = this.world;
-    const blocked = this.grabOwner !== null || w.transitioning || w.rig.walkBlocked || w.roomMap
+    const blocked = this.grabOwner !== null || this.teleportAiming || this.thumbstick.contact || this.thumbTurn || this.blink?.landing ||
+      w.transitioning || w.rig.walkBlocked || w.roomMap
       || (w.rig.mode === 'walk' && (this.blink || this.follow || w.rig.flying));
     if (blocked) {
       this.swim.reset();
@@ -1186,7 +1289,8 @@ export class XRMode {
     const st = this.app.status();
     const walking = this.world.rig.mode === 'walk';
     const inside = walking && this.world.view === 'interior';
-    if (!st.ready || walking || this.os.visible || this.scenePinch || this.swim.active || this.grabOwner !== null || this.follow || this.world.transitioning || this.clippy.hovering) this.streetGesture.reset();
+    if (!st.ready || walking || this.os.visible || this.scenePinch || this.swim.active || this.teleportAiming || this.thumbstick.contact ||
+      this.blink?.landing || this.grabOwner !== null || this.follow || this.world.transitioning || this.clippy.hovering) this.streetGesture.reset();
     else {
       const tracked = (side: 'left' | 'right') => this.hands.find(h => h.source?.hand && h.source.handedness === side)?.tracked;
       if (this.streetGesture.update(dt, tracked('left'), tracked('right'), this.headLocal, this.headLocalQ)) this.app.street();
@@ -1255,7 +1359,7 @@ export class XRMode {
   }
 
   private routePointer(hand: Hand | undefined) {
-    const ray = hand?.aiming && !this.scenePinch && !this.swim.active ? hand.aim : null;
+    const ray = hand?.aiming && !this.scenePinch && !this.swim.active && !this.thumbOwns(hand) ? hand.aim : null;
     if (this.os.visible && hand) this.pointWrist(hand);
     else this.os.ray(null);
     const onClippy = this.clippy.ray(this.os.visible ? null : ray);
@@ -1296,7 +1400,8 @@ export class XRMode {
 
   private onSelect(i: number) {
     const hand = this.hands[i];
-    if (!hand?.source || this.scenePinch || hand.scenePinchSelect || this.swim.active || hand.grabSelect) return;
+    if (!hand?.source || this.scenePinch || hand.scenePinchSelect || this.swim.active || hand.grabSelect || hand.thumbSelect ||
+      this.blink?.landing || this.thumbOwns(hand)) return;
     if (this.os.visible) {
       const target = hand.wristTarget ?? this.pointWrist(hand);
       hand.wristTarget = null;
@@ -1332,13 +1437,14 @@ export class XRMode {
   private updatePointers() {
     const eye = this.headWorld();
     // the ray on the wrist screen ends there
-    const ray = this.hands[this.active]?.aiming ? this.hands[this.active].aim : null;
+    const active = this.hands[this.active];
+    const ray = active?.aiming && !this.thumbOwns(active) ? active.aim : null;
     const door = ray && !this.world.xrPickOff ? this.world.xrDoor(ray) : null;
     const pick = this.world.hovered;
     const floor = ray && !pick && !this.world.xrPickOff ? this.world.xrGroundPoint(ray) : null;
     const hit = this.os.rayPoint ?? this.clippy.rayPoint ?? door?.point ?? this.world.hitPoint ?? floor;
     this.hands.forEach((h, i) => {
-      h.laser.visible = h.aiming && !this.follow && !this.scenePinch && !this.swim.active;
+      h.laser.visible = h.aiming && !this.follow && !this.scenePinch && !this.swim.active && !this.thumbOwns(h);
       h.dot.visible = false;
       if (!h.laser.visible) return;
       const on = i === this.active;

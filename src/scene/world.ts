@@ -1347,6 +1347,22 @@ export class World {
     return this.canTapCityFloor(point) ? point : null;
   }
 
+  /** Check a teleport preview without triggering the door and passage logic used while walking. */
+  xrTeleportBlocked(point: THREE.Vector3, clearance = this.rig.mode === 'walk' ? WALK_RADIUS : 0.9) {
+    if (this.room) {
+      const { group, halfWidth, halfDepth, zeroGravity, ceilingY, condition } = this.room;
+      const x = point.x - group.position.x, z = point.z - group.position.z;
+      if (zeroGravity) return x * x + z * z + (point.y - group.position.y - EYE_HEIGHT) ** 2 >= (halfDepth - clearance) ** 2;
+      return Math.abs(x) >= halfWidth - clearance || Math.abs(z) >= halfDepth - clearance ||
+        point.y > ceilingY - clearance || (!!condition && x * x + z * z < (0.6 + clearance) ** 2);
+    }
+    if (this.view !== 'city' || !this.city) return false;
+    return this.nearbyTowers(point).some(tower => {
+      const half = tower.width / 2 + clearance;
+      return Math.abs(tower.pos.x - point.x) < half && Math.abs(tower.pos.z - point.z) < half && point.y < tower.height + clearance;
+    });
+  }
+
   private xrWalkAt(point: THREE.Vector3) {
     let nearest: Tower | null = null;
     let distance = Infinity;

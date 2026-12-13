@@ -243,6 +243,8 @@ face buttons.
 | Hand movement | Action |
 |---|---|
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
+| Tap your right thumb against the side of your index finger | Cast a curved teleport line. Aim at a landing spot and tap again to move there. |
+| Swipe your right thumb left or right along the side of your index finger | Turn smoothly in that direction. |
 | Pinch both index fingers to their thumbs | Move both hands sideways together to rotate. Spread them apart to zoom in or bring them together to zoom out. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
 | Sweep both open hands outward and back, then reach forward again | Swim where you look. The forward reach recovers the stroke. |
@@ -263,6 +265,9 @@ back to the street or city overview.
 Start the two-index pinch while looking toward the part of the city you want to explore. In VR, zoom moves
 your viewpoint toward or away from the city. In tabletop view it resizes the model. Release either pinch to
 stop. On foot, the gesture follows walk collisions and corridors retain their walking controls.
+
+For teleporting, keep WristOS closed and touch the side of your right index finger between the knuckles.
+A cyan ring marks where you'll land. Tap again with no ring to stow the line.
 
 ### WristOS
 
