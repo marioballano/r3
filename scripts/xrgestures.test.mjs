@@ -213,3 +213,39 @@ test('cast follows the palm, ignores index tip curling and rejects an untracked 
   hand.joints.wrist.visible = false;
   assert.equal(stick.cast(hand, ray), false);
 });
+
+test('alternate left and right pulls to crawl without turning or backing up', () => {
+  const forward = new Vector3(0, 0, -1);
+  for (const hz of [60, 90, 120]) {
+    for (const open of [true, false]) {
+      const swim = new Swim();
+      let travel = 0;
+      for (let i = 0; i <= 2 * hz; i++) {
+        const offset = 0.13 * Math.sin(i / hz * Math.PI * 2);
+        const l = new Vector3(-0.2, 0, -0.32 + offset);
+        const r = new Vector3(0.2, 0, -0.32 - offset);
+        const v = swim.update(1 / hz, l, r, false, open ? forward : undefined, undefined, forward);
+        assert.equal(swim.turn, 0);
+        assert.ok(v.z <= 0);
+        travel -= v.z / hz;
+      }
+      assert.ok(travel > 0.65 && travel < 1.25, String(travel));
+    }
+  }
+});
+
+test('staggered open pulls work even without overlapping recovery, then stop', () => {
+  const swim = new Swim(), dir = new Vector3(0, 0, -1);
+  const a = new Vector3(-0.2, 0, -0.45), b = new Vector3(0.2, 0, -0.45);
+  const step = () => swim.update(0.01, a, b, true, dir);
+  for (let i = 0; i < 22; i++) {
+    a.z += 0.006;
+    assert.equal(step().length(), 0);
+  }
+  for (let i = 0; i < 15; i++) step();
+  for (let i = 0; i < 22; i++) { b.z += 0.006; step(); }
+  assert.ok(swim.velocity.z < -0.4);
+  for (let i = 0; i < 45; i++) step();
+  assert.ok(!swim.active);
+  assert.equal(swim.velocity.length(), 0);
+});

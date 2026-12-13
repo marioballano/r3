@@ -1004,10 +1004,10 @@ export class XRMode {
 
   private openSwimWrist(side: 'left' | 'right') {
     const hand = this.hands.find(h => h.source?.hand && h.source.handedness === side && !h.selectDown && !h.scenePinched);
-    const wrist = hand && openWrist(hand.tracked, 1.49);
+    const wrist = hand && openWrist(hand.tracked, this.swim.active ? 1.32 : 1.45);
     if (!wrist) return;
     const offset = this.swimOffset.subVectors(wrist, this.headLocal);
-    if (offset.y > 0.03 || offset.y < -0.78 || offset.dot(this.swimHeading) < 0.13) return;
+    if (offset.y > 0.12 || offset.y < -0.92 || offset.dot(this.swimHeading) < 0.025) return;
     return wrist;
   }
 
@@ -1113,17 +1113,18 @@ export class XRMode {
     const wasActive = this.swim.active;
     let left = this.swimWrist('left'), right = this.swimWrist('right');
     let stroke: THREE.Vector3 | undefined;
+    this.swimDirection.copy(FORWARD).applyQuaternion(this.headLocalQ);
+    this.swimHeading.copy(this.swimDirection).setY(0).normalize();
     if (!left || !right) {
-      this.swimDirection.copy(FORWARD).applyQuaternion(this.headLocalQ);
-      this.swimHeading.copy(this.swimDirection).setY(0).normalize();
-      left = this.openSwimWrist('left');
-      right = this.openSwimWrist('right');
+      left ??= this.openSwimWrist('left');
+      right ??= this.openSwimWrist('right');
       if (left && right && left.distanceToSquared(right) > 0.14 ** 2) {
         const pitch = THREE.MathUtils.clamp(this.swimDirection.y, -0.43, 0.43);
         stroke = this.swimDirection.copy(this.swimHeading).multiplyScalar(Math.sqrt(1 - pitch * pitch)).setY(pitch);
       } else left = right = undefined;
     }
-    const velocity = this.swim.update(dt, left, right, planar, stroke, this.headLocal);
+    const walking = w.rig.mode === 'walk' && !w.rig.zeroGravity;
+    const velocity = this.swim.update(dt, left, right, planar, stroke, this.headLocal, walking ? this.swimHeading : undefined);
     if (this.swim.active && !wasActive) {
       this.consumeSelects();
       if (!stroke) audio.blip(510, 0.055, 'triangle', 0.07);

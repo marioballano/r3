@@ -20,18 +20,24 @@ export class Swim {
   private readonly axis = new THREE.Vector3();
   private mode: 'grip' | 'open' | null = null;
   private pull = 0;
+  private leftPull = 0;
+  private rightPull = 0;
+  private leftRecent = 0;
+  private rightRecent = 0;
+  private crawl = 0;
 
   reset() {
     this.active = false;
     this.mode = null;
-    this.turn = this.pull = 0;
+    this.turn = this.pull = this.crawl = 0;
+    this.leftPull = this.rightPull = this.leftRecent = this.rightRecent = 0;
     this.leftSpeed.set(0, 0, 0);
     this.rightSpeed.set(0, 0, 0);
     this.velocity.set(0, 0, 0);
   }
 
   update(dt: number, left: THREE.Vector3 | undefined, right: THREE.Vector3 | undefined,
-    planar: boolean, strokeDirection?: THREE.Vector3, head?: THREE.Vector3): THREE.Vector3 {
+    planar: boolean, strokeDirection?: THREE.Vector3, head?: THREE.Vector3, walkHeading?: THREE.Vector3): THREE.Vector3 {
     this.velocity.set(0, 0, 0);
     if (!left || !right || dt <= 0) {
       this.reset();
@@ -69,16 +75,30 @@ export class Swim {
     const blend = 1 - Math.exp(-dt * 26);
     const l = this.leftSpeed.lerp(a.multiplyScalar(1 / dt), blend);
     const r = this.rightSpeed.lerp(b.multiplyScalar(1 / dt), blend);
-    if (strokeDirection) {
-      const forward = this.axis.copy(strokeDirection).setY(0).normalize();
-      const slow = Math.min(l.dot(forward), r.dot(forward));
-      const speed = (l.dot(forward) + r.dot(forward)) / 2;
-      if (slow < 0.045 || speed < 0.11) this.pull = 0;
-      else this.pull += speed * dt;
-      this.active = this.pull >= 0.022;
-      if (!this.active) return this.velocity;
-      const power = THREE.MathUtils.clamp((speed - 0.11) / 0.78, 0, 1);
-      return this.velocity.copy(planar ? forward : strokeDirection).multiplyScalar(power);
+    const direction = walkHeading ?? strokeDirection;
+    if (direction) {
+      const forward = this.axis.copy(direction).setY(0).normalize();
+      const lp = l.dot(forward), rp = r.dot(forward);
+      // A crawl can overlap the recovery arm or pause briefly between pulls.
+      // Require evidence from both wrists so an isolated reach still does nothing.
+      this.leftPull = lp > 0.11 ? this.leftPull + lp * dt : 0;
+      this.rightPull = rp > 0.11 ? this.rightPull + rp * dt : 0;
+      this.leftRecent = this.leftPull > 0.035 ? 0.65 : this.leftRecent - dt;
+      this.rightRecent = this.rightPull > 0.035 ? 0.65 : this.rightRecent - dt;
+      const alternating = (this.leftPull > 0.035 && (rp < -0.10 || this.rightRecent > 0)) ||
+        (this.rightPull > 0.035 && (lp < -0.10 || this.leftRecent > 0));
+      const paired = Math.min(lp, rp) > 0.045;
+      if (alternating && !paired) this.crawl = 0.18;
+      else this.crawl = Math.max(0, this.crawl - dt);
+      const speed = paired ? (lp + rp) / 2 : Math.max(lp, rp);
+      this.pull = paired && speed > 0.11 ? this.pull + speed * dt : 0;
+      if (strokeDirection || (!paired && (this.crawl > 0 || lp * rp < -0.01))) {
+        this.turn = 0;
+        this.active = !strokeDirection || this.pull >= 0.022 || this.crawl > 0;
+        if (!this.active || (!paired && !alternating)) return this.velocity;
+        const power = THREE.MathUtils.clamp((speed - 0.11) / 0.78, 0, 1);
+        return this.velocity.copy(planar || walkHeading ? forward : direction).multiplyScalar(power);
+      }
     }
 
     // Steer only with opposing strokes, not when one arm leads a paired pull.
