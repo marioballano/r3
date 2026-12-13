@@ -245,6 +245,7 @@ face buttons.
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
 | Pinch both index fingers to their thumbs | Move both hands together to drag the scene. Spread them apart to zoom in or bring them together to zoom out. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
+| Sweep both open hands outward and back, then reach forward again | Swim where you look. The forward reach recovers the stroke. |
 | Make two loose fists or pinch each thumb to its middle finger, then pull back or push forward | Swim forward or backward. |
 | Push both hands down or sweep both up | Rise or sink. Push down firmly to lift off from the floor. |
 | Sweep both hands together to either side | Swim sideways in the opposite direction. |
@@ -254,10 +255,10 @@ face buttons.
 | Point at open sky from the street and pinch | Return to the city overview. |
 | Touch a building, wall or Clippy | Get a visual and audio response. Touch Clippy to talk or send the question. |
 
-Keep both hands closed through the stroke. Open either hand to reset for the next stroke without
+For precise movement, keep both hands closed through the stroke. Open either hand to reset for the next stroke without
 swimming back. You can lift off in streets and rooms, pass over roofs in the city, and sink back to the floor.
 Room ceilings cap your rise, and corridors keep you on the passage floor. On foot, **STATUS** offers a way
-back to the street or city overview. An audio cue and **SWIM ACTIVE** on **STATUS** confirm both hands are engaged.
+back to the street or city overview.
 
 Start the two-index pinch while looking toward the part of the city you want to explore. In VR, zoom moves
 your viewpoint toward or away from the city. In tabletop view it resizes the model. Release either pinch to
@@ -266,7 +267,8 @@ stop. On foot, the gesture follows walk collisions and corridors retain their wa
 ### WristOS
 
 Touch your left forearm with your right hand to open **WristOS** in front of you. Lift away and touch it
-again to hide the panel. Pinch the title bar with either hand to move it, and release to leave it in place.
+again to hide the panel. Pinch the title bar with either hand to move it within your play space, then
+release to leave it in place. Close the panel to resume swimming and scene gestures.
 With controllers, hold the left grip and click the left stick to open or close it.
 
 - **VIEWS**: switch among City, Street walk, Call graph, Basic block graph, block rooms, and the room map.

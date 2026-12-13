@@ -17,16 +17,19 @@ export class Swim {
   private readonly rightDelta = new THREE.Vector3();
   private readonly previousSpan = new THREE.Vector3();
   private readonly span = new THREE.Vector3();
+  private readonly forward = new THREE.Vector3();
+  private mode: 'grip' | 'open' | null = null;
   active = false;
 
   reset() {
     this.active = false;
+    this.mode = null;
     this.turn = 0;
     this.velocity.set(0, 0, 0);
   }
 
   update(dt: number, left: THREE.Vector3 | undefined, right: THREE.Vector3 | undefined,
-    planar: boolean): THREE.Vector3 {
+    planar: boolean, strokeDirection?: THREE.Vector3): THREE.Vector3 {
     this.velocity.set(0, 0, 0);
     if (!left || !right || dt <= 0) {
       this.reset();
@@ -39,11 +42,26 @@ export class Swim {
     this.span.subVectors(right, left).setY(0);
     this.lastLeft.copy(left);
     this.lastRight.copy(right);
-    const wasActive = this.active;
-    this.active = true;
+    const mode = strokeDirection ? 'open' : 'grip';
+    const continuous = mode === this.mode;
+    this.mode = mode;
+    this.active = mode === 'grip';
     const maxDeltaSq = Math.max(0.09, MAX_HAND_SPEED * dt) ** 2;
-    if (!wasActive || this.leftDelta.lengthSq() > maxDeltaSq || this.rightDelta.lengthSq() > maxDeltaSq) {
+    if (!continuous || this.leftDelta.lengthSq() > maxDeltaSq || this.rightDelta.lengthSq() > maxDeltaSq) {
       this.turn = 0;
+      return this.velocity;
+    }
+
+    if (strokeDirection) {
+      this.turn = 0;
+      this.forward.copy(strokeDirection).setY(0).normalize();
+      const left = this.leftDelta.dot(this.forward) / dt;
+      const right = this.rightDelta.dot(this.forward) / dt;
+      // Only the pull propels you. Let the hands sweep out and return forward freely.
+      if (Math.min(left, right) < 0.045) return this.velocity;
+      const power = THREE.MathUtils.clamp(((left + right) * 0.5 - 0.11) / 0.78, 0, 1);
+      this.active = power > 0;
+      this.velocity.copy(planar ? this.forward : strokeDirection).multiplyScalar(power);
       return this.velocity;
     }
 

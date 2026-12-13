@@ -19,10 +19,9 @@ export interface WristFx {
 export class WristOS {
   readonly screen = new Screen(PANEL_W);
   grabbedBy: number | null = null;
-  private readonly anchor = new THREE.Vector3();
-  private readonly rotation = new THREE.Quaternion();
   private readonly relativeRotation = new THREE.Quaternion();
-  private readonly grabOffset = new THREE.Vector3();
+  private readonly lastWrist = new THREE.Vector3();
+  private readonly wristMotion = new THREE.Vector3();
   private readonly grabLocal = new THREE.Vector3();
   private readonly tapLocal = new THREE.Vector3();
   private readonly tapPoint = new THREE.Vector3();
@@ -37,7 +36,7 @@ export class WristOS {
   private readonly raycaster = new THREE.Raycaster();
   private hover: string | null = null;
   private readonly taps = Array.from({ length: 2 }, () => ({
-    armed: false, tracking: false, last: new THREE.Vector3(), activatedAt: -Infinity,
+    armed: false, tracking: false, last: new THREE.Vector3(), activatedAt: -Infinity, hover: null as string | null,
   }));
   /** where the ray meets the screen (world), if it does */
   rayPoint: THREE.Vector3 | null = null;
@@ -66,7 +65,7 @@ export class WristOS {
     m.position.set(0, 0, -PANEL_DISTANCE).applyQuaternion(facing).add(head);
     m.quaternion.copy(facing);
     m.visible = true;
-    this.capturePose();
+    m.updateWorldMatrix(true, false);
     this.resetTouches();
     this.dirty = true;
     this.refresh();
@@ -82,33 +81,37 @@ export class WristOS {
     if (source) source.editing = false;
   }
 
-  private capturePose() {
-    this.screen.mesh.getWorldPosition(this.anchor);
-    this.screen.mesh.getWorldQuaternion(this.rotation);
-  }
-
   private resetTouches() {
-    for (const tap of this.taps) tap.armed = tap.tracking = false;
+    for (const tap of this.taps) {
+      tap.armed = tap.tracking = false;
+      tap.hover = null;
+    }
   }
 
-  tryGrab(hand: number, pinch: THREE.Vector3) {
+  tryGrab(hand: number, wrist: THREE.Vector3, pinch: THREE.Vector3 | null, targetedTitle = false) {
     if (!this.visible || this.grabbedBy !== null) return false;
-    const m = this.screen.mesh;
-    this.grabLocal.copy(pinch).sub(m.position).applyQuaternion(this.relativeRotation.copy(m.quaternion).invert());
-    if (Math.abs(this.grabLocal.z) > 0.055 || this.screen.localHit(this.grabLocal) !== 'chrome:grab') return false;
-    this.grabOffset.subVectors(m.position, pinch);
+    if (!targetedTitle) {
+      if (!pinch) return false;
+      const m = this.screen.mesh;
+      this.grabLocal.copy(pinch).sub(m.position).applyQuaternion(this.relativeRotation.copy(m.quaternion).invert());
+      if (Math.abs(this.grabLocal.z) > 0.065 || this.screen.localHit(this.grabLocal) !== 'chrome:grab') return false;
+    }
+    this.lastWrist.copy(wrist);
     this.grabbedBy = hand;
     this.resetTouches();
     return true;
   }
 
-  moveGrab(pinch: THREE.Vector3) {
-    this.screen.mesh.position.copy(pinch).add(this.grabOffset);
+  moveGrab(wrist: THREE.Vector3, head: THREE.Vector3) {
+    // Both the wrist and the panel are in the same play space. Drop pose samples that jump.
+    const motion = this.wristMotion.subVectors(wrist, this.lastWrist);
+    this.lastWrist.copy(wrist);
+    if (motion.lengthSq() > 0.13 ** 2) return;
+    this.screen.mesh.position.sub(head).add(motion).clampLength(0, 1.08).add(head);
   }
 
   releaseGrab(hand: number) {
     if (this.grabbedBy !== hand) return false;
-    this.capturePose();
     this.grabbedBy = null;
     this.resetTouches();
     return true;
@@ -131,13 +134,7 @@ export class WristOS {
   // ---------------------------------------------------------------- frame
   update() {
     if (!this.visible) return;
-    const m = this.screen.mesh;
-    if (this.grabbedBy === null && m.parent) {
-      m.parent.worldToLocal(m.position.copy(this.anchor));
-      m.parent.getWorldQuaternion(this.relativeRotation).invert();
-      m.quaternion.multiplyQuaternions(this.relativeRotation, this.rotation);
-    }
-    m.updateWorldMatrix(true, false);
+    this.screen.mesh.updateWorldMatrix(true, false);
     if (this.dirty || ++this.frame % 8 === 0) this.refresh();
   }
 
@@ -184,7 +181,8 @@ export class WristOS {
       k++;
     }
     const footer = this.inTerminalTab ? 'Tap keys or use a paired keyboard' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
-    const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover: this.hover };
+    const hover = this.grabbedBy !== null ? 'chrome:grab' : this.taps[1].hover ?? this.taps[0].hover ?? this.hover;
+    const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover };
     const key = JSON.stringify(frame);
     if (key !== this.drawn) {
       this.drawn = key;
@@ -255,9 +253,21 @@ export class WristOS {
   }
 
   /** Trigger while the ray is on the screen: press what it points at. False if it isn't on the screen. */
-  click(hand: number): boolean {
-    if (!this.rayPoint) return false;
-    if (performance.now() - this.taps[hand].activatedAt > 220) this.activateRegion(this.hover);
+  get pointedRegion() { return this.hover; }
+
+  recentTap(hand: number) {
+    return performance.now() - this.taps[hand].activatedAt <= 220;
+  }
+
+  nearControl(point: THREE.Vector3) {
+    if (!this.visible) return false;
+    const p = this.screen.mesh.worldToLocal(this.tapLocal.copy(point));
+    return p.z >= -0.025 && p.z <= 0.085 && this.screen.localHit(p) !== null;
+  }
+
+  click(hand: number, target = this.hover): boolean {
+    if (!this.visible || !target) return false;
+    if (!this.recentTap(hand)) this.activateRegion(target);
     return true;
   }
 
@@ -265,18 +275,24 @@ export class WristOS {
     const tap = this.taps[hand];
     if (!point || !this.visible || this.grabbedBy !== null) {
       tap.armed = tap.tracking = false;
+      if (tap.hover) this.dirty = true;
+      tap.hover = null;
       return null;
     }
     const m = this.screen.mesh;
     const local = m.worldToLocal(this.tapLocal.copy(point));
     const prior = tap.last;
-    const crossed = tap.armed && tap.tracking && prior.z > 0.008 && local.z <= 0.008 &&
-      prior.distanceToSquared(local) < 0.12 ** 2;
-    const hit = crossed ? this.screen.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - 0.008) / (prior.z - local.z))) : null;
+    const crossingDepth = 0.02;
+    const crossed = tap.armed && tap.tracking && prior.z > crossingDepth && local.z <= crossingDepth &&
+      prior.distanceToSquared(local) < 0.15 ** 2;
+    const hit = crossed ? this.screen.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - crossingDepth) / (prior.z - local.z))) : null;
+    const hover = local.z >= -0.025 && local.z <= 0.085 ? this.screen.localHit(local) : null;
+    if (hover !== tap.hover) this.dirty = true;
+    tap.hover = hover;
     prior.copy(local);
     tap.tracking = true;
-    if (local.z >= 0.025) tap.armed = true;
-    else if (local.z <= 0.008) tap.armed = false;
+    if (local.z >= 0.036) tap.armed = true;
+    else if (local.z <= crossingDepth) tap.armed = false;
     if (!hit || hit === 'chrome:grab') return null;
     const normal = new THREE.Vector3(0, 0, 1).transformDirection(m.matrixWorld);
     return { key: this.screen, point: m.localToWorld(this.tapPoint.clone()), normal, use: () => {

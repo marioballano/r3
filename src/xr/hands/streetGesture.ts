@@ -1,13 +1,5 @@
 import * as THREE from 'three';
-
-function openHand(hand: THREE.XRHandSpace): THREE.Vector3 | undefined {
-  const { wrist, 'index-finger-tip': index, 'middle-finger-tip': middle, 'ring-finger-tip': ring,
-    'middle-finger-phalanx-proximal': base } = hand.joints;
-  if (!hand.visible || !wrist?.visible || !base?.visible || !index?.visible || !middle?.visible || !ring?.visible) return;
-  const radius = wrist.position.distanceTo(base.position);
-  if (radius < 0.04 || [index, middle, ring].some(joint => joint.position.distanceTo(wrist.position) < 1.65 * radius)) return;
-  return wrist.position;
-}
+import { openWrist } from './grasp';
 
 /** Lower two open hands together from a brief hold in front of the chest. */
 export class StreetGesture {
@@ -24,8 +16,8 @@ export class StreetGesture {
 
   update(dt: number, left: THREE.XRHandSpace | undefined, right: THREE.XRHandSpace | undefined,
     eye: THREE.Vector3, head: THREE.Quaternion): boolean {
-    const l = left && openHand(left);
-    const r = right && openHand(right);
+    const l = left && openWrist(left);
+    const r = right && openWrist(right);
     this.forward.set(0, 0, -1).applyQuaternion(head).setY(0).normalize();
     const inFront = (p: THREE.Vector3) => this.offset.subVectors(p, eye).dot(this.forward) > 0.23;
     if (!l || !r || l.distanceToSquared(r) < 0.065 || !inFront(l) || !inFront(r) || Math.abs(l.y - r.y) > 0.15) {

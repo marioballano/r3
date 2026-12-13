@@ -26,3 +26,15 @@ export function closedHand(hand: XRHandSpace, held: boolean) {
   }
   return curled >= 2;
 }
+
+/** Wrist pose for an open hand with its three main fingers extended. */
+export function openWrist(hand: XRHandSpace, extension = 1.65) {
+  const { wrist, 'index-finger-tip': index, 'middle-finger-tip': middle, 'ring-finger-tip': ring,
+    'middle-finger-phalanx-proximal': base } = hand.joints;
+  if (!hand.visible || !wrist?.visible || !base?.visible || !index?.visible || !middle?.visible || !ring?.visible) return;
+  const length = wrist.position.distanceToSquared(base.position);
+  if (length < 0.04 ** 2) return;
+  const extended = extension ** 2 * length;
+  if ([index, middle, ring].some(joint => joint.position.distanceToSquared(wrist.position) < extended)) return;
+  return wrist.position;
+}
