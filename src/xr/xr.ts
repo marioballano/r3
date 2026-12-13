@@ -12,7 +12,7 @@ import { StreetGesture } from './hands/streetGesture';
 import { SceneGesture, panGain, travelGain } from './hands/sceneGesture';
 import { Swim } from './hands/swim';
 import { Crawl } from './hands/crawl';
-import { WALK_DRAG_GAIN, WALK_HAND_SPEED } from './hands/stroke';
+import { WALK_DRAG_GAIN, WALK_HAND_SPEED, WALK_TURN_RATE } from './hands/stroke';
 import { ThumbPad, Thumbstick } from './hands/thumbstick';
 import { HandTeleport } from './hands/teleport';
 import { FINGERTIPS, indexPinch, openWrist, swimGrip } from './hands/grasp';
@@ -724,7 +724,7 @@ export class XRMode {
       if (!this.world.rig.flying) this.follow = false;
     }
     const moving = this.vel.length() > 0.5 * (this.world.rig.mode === 'walk' ? WALK : SPEED[this.scaleMode] * this.S);
-    const turn = Math.max(Math.abs(this.turnRate) / TURN_RATE, Math.abs(this.swim.turn) * SWIM_TURN_RATE / TURN_RATE);
+    const turn = Math.min(1, Math.max(Math.abs(this.turnRate), Math.abs(this.swim.turn) * this.swimTurnRate) / TURN_RATE);
     const vignette = this.follow || this.world.transitioning ? 1 : Math.max(moving ? 0.6 : 0, turn * 0.65);
     this.vig += (vignette - this.vig) * Math.min(1, dt * 6);
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
@@ -1236,8 +1236,10 @@ export class XRMode {
         if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ).setY(0);
       }
       direction.normalize();
-      const gesture = new SceneGesture(walking && !w.rig.zeroGravity);
-      gesture.update(this.leftPinch, this.rightPinch, dt);
+      const rightAxis = walking && !w.rig.zeroGravity
+        ? new THREE.Vector3(1, 0, 0).applyAxisAngle(UP, yawOf(this.headLocalQ)) : undefined;
+      const gesture = new SceneGesture(rightAxis);
+      gesture.update(this.leftPinch, this.rightPinch, dt, this.headLocal);
       if (walking) {
         this.scenePinch = { gesture, walking, direction };
       } else {
@@ -1267,7 +1269,7 @@ export class XRMode {
     }
 
     const { gesture } = grip;
-    gesture.update(this.leftPinch, this.rightPinch, dt);
+    gesture.update(this.leftPinch, this.rightPinch, dt, this.headLocal);
     const eye = this.headWorld();
     this.turnRate = dt > 0 ? gesture.turn / dt : 0;
     const yaw = this.headYaw() + gesture.turn;
@@ -1304,6 +1306,11 @@ export class XRMode {
     return true;
   }
 
+  private get swimTurnRate() {
+    const rig = this.world.rig;
+    return rig.mode === 'walk' && !rig.zeroGravity ? WALK_TURN_RATE : SWIM_TURN_RATE;
+  }
+
   private swimTarget(dt: number, speed: number, planar: boolean) {
     const w = this.world;
     const blocked = this.grabOwner !== null || this.thumbBusy ||
@@ -1338,7 +1345,7 @@ export class XRMode {
       this.blink = null;
     }
     if (Math.abs(this.turnRate) <= 0.002 && Math.abs(this.swim.turn) > 0.005) {
-      this.place(this.headWorld(), this.headYaw() + this.swim.turn * SWIM_TURN_RATE * dt);
+      this.place(this.headWorld(), this.headYaw() + this.swim.turn * this.swimTurnRate * dt);
     }
     return velocity.applyQuaternion(this.rig.quaternion).multiplyScalar(speed);
   }

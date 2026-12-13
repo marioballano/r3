@@ -255,7 +255,7 @@ face buttons.
 | Sweep both open hands outward and back, then reach forward again | Swim where you look. The forward reach recovers the stroke. |
 | Make two loose fists or pinch each thumb to its middle finger, then pull back or push forward | Swim forward or backward. |
 | Push both hands down or sweep both up | Rise or sink. Push down firmly to lift off from the floor. |
-| Sweep both hands together to either side | Swim sideways in the opposite direction. |
+| Sweep both hands together to either side | On foot, rotate the scene in place. In flight, swim sideways with both hands closed. |
 | On foot, pull one arm back as the other reaches forward | Crawl toward the door you face. Keep alternating to follow the corridor. |
 | On foot, pinch one index finger to its thumb and pull toward your chest | Pull yourself forward. Open the hand, reach ahead and repeat with the other hand. |
 | In flight, pull one closed hand back while the other reaches forward | Turn toward the hand you pull back. |
@@ -285,8 +285,10 @@ With two index pinches, frame the target between your hands. Move both hands tog
 In flight or on a tabletop, spreading your hands from 40 to 60 cm gives roughly 1.5× magnification.
 In flight you move toward the target. On a tabletop the model grows in place.
 On foot, a 20 cm pull moves you about a metre. Crawling and dragging the ground with two pinches
-use the same pace in both directions. Spread to step closer or twist to turn in place.
-Release either pinch to stop dragging.
+use the same pace in both directions. Spread to step closer. Sweep both hands sideways about 30 cm
+for a quarter turn. With open hands, return to centre and pause briefly before another sweep.
+With two pinches, slide or twist to turn, then release before reaching back. To strafe, use the
+left controller stick or move the right-hand thumbstick sideways.
 
 ### WristOS
 

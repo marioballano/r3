@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { strokePower } from './stroke';
+import { strokePower, walkTurn, WALK_TURN_RATE } from './stroke';
 
 const MIN_HAND_SPAN = 0.18;
 
@@ -29,11 +29,14 @@ export class Swim {
   private leftRecent = 0;
   private rightRecent = 0;
   private crawl = 0;
+  private sweep = 0;
+  private sweepHold = 0;
 
   reset() {
     this.active = false;
     this.mode = null;
     this.turn = this.pull = this.crawl = 0;
+    this.sweep = this.sweepHold = 0;
     this.leftPull = this.rightPull = this.leftRecent = this.rightRecent = 0;
     this.leftSpeed.set(0, 0, 0);
     this.rightSpeed.set(0, 0, 0);
@@ -83,6 +86,30 @@ export class Swim {
     if (direction) {
       const forward = this.axis.copy(direction).setY(0).normalize();
       const lp = l.dot(forward), rp = r.dot(forward);
+      if (walkHeading) {
+        // Both hands must travel sideways together. Their deltas point opposite to hand motion.
+        const ls = l.x * forward.z - l.z * forward.x;
+        const rs = r.x * forward.z - r.z * forward.x;
+        const side = ls * rs > 0 ? pairedSpeed(Math.abs(ls), Math.abs(rs)) : 0;
+        if (side > Math.max(0.1, Math.abs(lp), Math.abs(rp), Math.abs(l.y), Math.abs(r.y)) &&
+            left.distanceToSquared(right) > MIN_HAND_SPAN ** 2) {
+          this.turn = 0;
+          this.pull = this.crawl = this.leftPull = this.rightPull = 0;
+          // A quick return to centre is a recovery. Rest briefly or release to change direction.
+          if (this.sweepHold && this.sweep * ls < 0) return this.velocity;
+          if (this.sweep * ls < 0) this.sweep = 0;
+          const delta = Math.sign(ls) * side * dt;
+          this.sweep += delta;
+          if (Math.abs(this.sweep) >= 0.02) {
+            this.sweepHold = 0.18;
+            this.active = true;
+            this.turn = walkTurn(delta, 0, dt) / (WALK_TURN_RATE * dt);
+          }
+          return this.velocity;
+        }
+      }
+      this.sweepHold = Math.max(0, this.sweepHold - dt);
+      if (!this.sweepHold) this.sweep = 0;
       // A crawl can overlap the recovery arm or pause briefly between pulls.
       // Require evidence from both wrists so an isolated reach still does nothing.
       this.leftPull = lp > 0.11 ? this.leftPull + lp * dt : 0;

@@ -223,6 +223,29 @@ try {
     return __xr.frames;
   })()`);
   await page.waitForFunction('__xr.frames > ' + (frame + 3));
+  await page.evaluate(`(() => {
+    const {xr, world} = __r3;
+    const spawn = world.room.spawn();
+    world.rig.place(spawn.pos, spawn.target);
+    for (let i = 0; i < 30; i++) xr.before(1 / 90);
+    const start = xr.headWorld(), yaw = xr.headYaw();
+    const sweep = (dx) => {
+      for (const h of xr.hands) for (const [name, space] of h.source.hand) {
+        space.pose[0] += dx;
+        h.tracked.joints[name].position.fromArray(space.pose);
+      }
+      xr.before(1 / 90);
+    };
+    for (let i = 0; i < 54; i++) sweep(0.3 / 54);
+    for (let i = 0; i < 6; i++) sweep(0);
+    const angle = xr.headYaw() - yaw;
+    if (angle < 1.3 || angle > 1.6 || xr.headWorld().distanceTo(start) > 0.001)
+      throw new Error('open-hand turn moved the eye or missed a quarter turn: ' + angle);
+    for (let i = 0; i < 54; i++) sweep(-0.3 / 54);
+    if (xr.headYaw() < yaw + 1.3) throw new Error('open-hand recovery undid the turn');
+    for (let i = 0; i < 30; i++) sweep(0);
+  })()`);
+  console.log('Open-hand side sweep turned in place and held through recovery');
   await walk('TRUE', 'grab', 0);
   await walk('BACK', 'push', 0);
   await walk('FALSE', 'crawl', -0.89);
@@ -337,8 +360,12 @@ try {
     if (Math.abs(pan.z - zoom.z - Math.log(1.5)) > 0.03 || Math.abs(xr.headYaw() - yaw) > 0.001)
       throw new Error('spread changed heading or lunged ahead');
     for (let i = 1; i <= 90; i++) drag(0, 0.6, 0.4 * Math.min(1, i / 45));
-    if (xr.headWorld().distanceTo(zoom) > 0.001 || Math.abs(xr.headYaw() - yaw - 0.4) > 0.05)
+    if (xr.headWorld().distanceTo(zoom) > 0.001 || Math.abs(xr.headYaw() - yaw - 0.8) > 0.05)
       throw new Error('twist did not turn in place');
+    const turned = xr.headYaw();
+    for (let i = 1; i <= 90; i++) drag(-0.25 * Math.min(1, i / 45), 0.6, 0.4);
+    if (xr.headWorld().distanceTo(zoom) > 0.001 || Math.abs(xr.headYaw() - turned + 1.28) > 0.05)
+      throw new Error('side drag did not turn in place');
     release();
     if (xr.scenePinch || talks || clicks) throw new Error('scene release leaked a click');
   })()`);

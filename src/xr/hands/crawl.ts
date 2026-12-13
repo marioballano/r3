@@ -33,8 +33,10 @@ class Arm {
     if (delta.length() > Math.max(0.055, dt * 4)) return this.pull = this.speed = 0;
     // Discount only travel shared with the head. A moving head cannot pull a stationary wrist.
     const motion = alongPath(delta, forward, corridor);
+    const side = delta.x * forward.z - delta.z * forward.x;
     const shared = MathUtils.clamp(body, Math.min(0, motion), Math.max(0, motion));
-    const velocity = (motion - shared) / dt;
+    // A lateral sweep often follows a slight arc. Leave that movement for turning.
+    const velocity = Math.abs(side) > 1.5 * Math.abs(motion) ? 0 : (motion - shared) / dt;
     this.speed = MathUtils.damp(this.speed, velocity, 36, dt);
     if (this.speed * this.pull < 0) this.pull = 0;
     if (Math.abs(this.speed) > 0.075) {
