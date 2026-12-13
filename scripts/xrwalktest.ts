@@ -306,16 +306,43 @@ try {
     release();
     if (xr.grabOwner !== null || talks || clicks) throw new Error('grab release leaked a click');
     avatar.hide();
+    const spawn = world.room.spawn();
+    world.rig.place(spawn.pos, spawn.target);
     for (const h of xr.hands) {
+      move(h, 'index-finger-tip', h === left ? -0.195 : 0.205);
       move(h, 'thumb-tip', h.tracked.joints['index-finger-tip'].position.x - 0.01);
       __xr.select(h.source.handedness, ['selectstart']);
     }
     tick();
     if (!xr.scenePinch || xr.swim.active) throw new Error('two-hand pinch did not take ownership');
+    const drag = (x, span, angle) => {
+      for (const h of xr.hands) {
+        const half = (h === left ? -1 : 1) * span / 2;
+        for (const name of ['thumb-tip', 'index-finger-tip']) {
+          const pose = h.source.hand.get(name).pose;
+          pose[0] = x + half * Math.cos(angle) + (name === 'thumb-tip' ? -0.005 : 0.005);
+          pose[2] = -0.5 + half * Math.sin(angle);
+          h.tracked.joints[name].position.fromArray(pose);
+        }
+      }
+      tick();
+    };
+    const start = xr.headWorld(), yaw = xr.headYaw();
+    for (let i = 1; i <= 90; i++) drag(0.1 * Math.min(1, i / 45), 0.4, 0);
+    const pan = xr.headWorld();
+    if (Math.abs(start.x - pan.x - 0.1) > 0.01 || Math.abs(start.z - pan.z) > 0.001)
+      throw new Error('ground drag missed the hand movement');
+    for (let i = 1; i <= 90; i++) drag(0.1, 0.4 + 0.2 * Math.min(1, i / 45), 0);
+    const zoom = xr.headWorld();
+    if (Math.abs(pan.z - zoom.z - Math.log(1.5)) > 0.03 || Math.abs(xr.headYaw() - yaw) > 0.001)
+      throw new Error('spread changed heading or lunged ahead');
+    for (let i = 1; i <= 90; i++) drag(0.1, 0.6, 0.4 * Math.min(1, i / 45));
+    if (xr.headWorld().distanceTo(zoom) > 0.001 || Math.abs(xr.headYaw() - yaw - 0.4) > 0.05)
+      throw new Error('twist did not turn in place');
     release();
     if (xr.scenePinch || talks || clicks) throw new Error('scene release leaked a click');
   })()`);
-  console.log('Near grab, paired pinch and late select suppression passed');
+  console.log('Near grab, ground drag, spread, twist and late select suppression passed');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

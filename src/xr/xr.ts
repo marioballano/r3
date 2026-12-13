@@ -37,6 +37,8 @@ const GIANT = 12;
 /** on foot (walk mode), metres per second: walking, and running with the left grip */
 const WALK = 3.5;
 const RUN = 9;
+const HAND_WALK = 2.4;
+const SWIM_SPEED: Record<Scale, number> = { life: 8, giant: 2, table: 0.25 };
 const SWIM_LIFT_THRESHOLD = 0.65;
 /** sub-step length for walk collisions (as on the desktop: arches and doorways are thin) */
 const WALK_STEP = 0.13;
@@ -45,7 +47,7 @@ const EYE_PX = 1400;
 /** display refresh rate to ask for (Quest 3 runs at 72 Hz unless a page asks otherwise) */
 const TARGET_HZ = 90;
 const TURN_RATE = THREE.MathUtils.degToRad(100);
-const SWIM_TURN_RATE = THREE.MathUtils.degToRad(75);
+const SWIM_TURN_RATE = THREE.MathUtils.degToRad(42);
 const THUMB_TURN = THREE.MathUtils.degToRad(26);
 const THUMB_TURN_TIME = 0.30;
 
@@ -84,12 +86,10 @@ interface Hand {
   flickArmed: boolean;
 }
 
-interface ScenePinch {
-  gesture: SceneGesture;
-  pivot: THREE.Vector3;
-  maxDistance: number;
-  maxScale: number;
-}
+type ScenePinch = { gesture: SceneGesture } & (
+  | { walking: true; direction: THREE.Vector3 }
+  | { walking: false; pivot: THREE.Vector3; maxDistance: number; maxScale: number }
+);
 
 // -------------------------------------------------------------------- tone mapping
 // On the desktop, ACES + sRGB happen in the postprocessing chain. In a headset the scene renders
@@ -475,6 +475,7 @@ export class XRMode {
     this.vel.set(0, 0, 0);
     this.blink = null;
     this.streetGesture.reset();
+    this.crawl.reset();
     this.swim.reset();
     this.cancelThumbstick();
     this.scenePinch = null;
@@ -558,6 +559,7 @@ export class XRMode {
     const eye = this.headWorld();
     const yaw = this.headYaw();
     this.vel.set(0, 0, 0);
+    this.crawl.reset();
     this.swim.reset();
     this.scaleMode = s;
     this.S = s === 'life' ? 1 : s === 'giant' ? GIANT : this.tableAnchor().S;
@@ -625,6 +627,8 @@ export class XRMode {
     if (!this.renderer.xr.isPresenting || this.scaleMode === 'table') return;
     this.follow = false;
     this.scenePinch = null;
+    this.crawl.reset();
+    this.swim.reset();
     this.cancelThumbstick();
     this.vel.set(0, 0, 0);
     this.lastEye = null;
@@ -1172,11 +1176,8 @@ export class XRMode {
     };
     const grasp = (h?: Hand) => !!h && (h.objectPinched || h.selectDown || swimGrip(h.tracked));
     const grabL = grasp(left), grabR = grasp(right);
-    // Two simultaneous pinches still start a pan. An established hand-over-hand pull
-    // can overlap the next grab briefly without switching to zoom or twist.
-    if (grabL && grabR && !this.crawl.active) return this.crawl.reset();
     const forward = this.swimHeading.copy(FORWARD).applyQuaternion(this.headLocalQ).setY(0).normalize();
-    this.crawl.update(dt, forward, wrist(left), wrist(right), grabL, grabR, w.inCorridor);
+    this.crawl.update(dt, forward, wrist(left), wrist(right), grabL, grabR, w.inCorridor, this.headLocal);
     if (this.crawl.active) {
       this.consumeSelects();
       this.swim.reset();
@@ -1225,7 +1226,7 @@ export class XRMode {
 
     const mid = this.pinchMidpoint.copy(this.leftPinch).lerp(this.rightPinch, 0.5);
     const grip = this.scenePinch;
-    if (!grip) {
+    if (!grip || grip.walking !== walking) {
       if (this.leftPinch.distanceTo(this.rightPinch) < 0.13) return false;
       const direction = mid.clone().sub(this.headLocal);
       if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ);
@@ -1233,18 +1234,26 @@ export class XRMode {
         direction.y = 0;
         if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ).setY(0);
       }
-      direction.normalize().applyQuaternion(this.rig.quaternion);
-      const eye = this.headWorld();
-      const overview = this.tableAnchor();
-      const depth = walking ? 3 : Math.max(2 * this.S, overview.target.clone().sub(eye).dot(direction));
-      const pivot = w.xrNavigationAnchor(new THREE.Ray(eye, direction), depth, this.S * 0.35);
+      direction.normalize();
       const gesture = new SceneGesture();
       gesture.update(this.leftPinch, this.rightPinch, dt);
-      this.scenePinch = {
-        gesture, pivot,
-        maxDistance: Math.max(eye.distanceTo(pivot), overview.S * 4),
-        maxScale: Math.max(this.S, overview.S * 4),
-      };
+      if (walking) {
+        this.scenePinch = { gesture, walking, direction };
+      } else {
+        direction.applyQuaternion(this.rig.quaternion);
+        const eye = this.headWorld();
+        const overview = this.tableAnchor();
+        const depth = Math.max(2 * this.S, overview.target.clone().sub(eye).dot(direction));
+        const pivot = w.xrNavigationAnchor(new THREE.Ray(eye, direction), depth, this.S * 0.35);
+        // A ray grazing the horizon can otherwise swing the viewer around a point miles away.
+        const reach = this.scaleMode === 'table' ? 2 * this.S : THREE.MathUtils.clamp(2 * w.xrClearance(eye), 3 * this.S, 80 * this.S);
+        pivot.sub(eye).clampLength(0, reach).add(eye);
+        this.scenePinch = {
+          gesture, walking, pivot,
+          maxDistance: Math.max(eye.distanceTo(pivot), overview.S * 4),
+          maxScale: Math.max(this.S, overview.S * 4),
+        };
+      }
       this.consumeSelects();
       w.rig.stop();
       this.follow = false;
@@ -1256,12 +1265,24 @@ export class XRMode {
       return true;
     }
 
-    const { gesture, pivot } = grip;
+    const { gesture } = grip;
     gesture.update(this.leftPinch, this.rightPinch, dt);
     const eye = this.headWorld();
+    this.turnRate = dt > 0 ? gesture.turn / dt : 0;
+    const yaw = this.headYaw() + gesture.turn;
+    if (grip.walking) {
+      // Grab the ground at arm's length. The same spread moves the same distance
+      // facing a wall or the skyline, and reversing it retraces the step.
+      if (gesture.turn) this.place(eye, yaw);
+      const step = gesture.pan.negate().addScaledVector(grip.direction, -Math.log(gesture.ratio));
+      this.walkLocomotion(dt, step.applyQuaternion(this.rig.quaternion));
+      this.engine.touch();
+      return true;
+    }
+    const { pivot } = grip;
     const offset = this.pinchPosition.subVectors(eye, pivot);
     const distance = offset.length();
-    const table = !walking && this.scaleMode === 'table';
+    const table = this.scaleMode === 'table';
     let ratio = gesture.ratio;
     if (table) {
       const scale = THREE.MathUtils.clamp(this.S * ratio, 1, grip.maxScale);
@@ -1273,21 +1294,11 @@ export class XRMode {
       const min = Math.min(distance, this.S * 0.45);
       ratio = THREE.MathUtils.clamp(distance * ratio, min, Math.max(distance, grip.maxDistance)) / distance;
     }
-    this.turnRate = dt > 0 ? gesture.turn / dt : 0;
-    const yaw = this.headYaw() + gesture.turn;
-    const drag = gesture.pan.applyQuaternion(this.rig.quaternion).multiplyScalar(-panGain(distance, this.S, table, walking));
-    if (walking) {
-      // Turn in place and use the same floor and wall constraints as the stick.
-      if (gesture.turn) this.place(eye, yaw);
-      if (!w.rig.zeroGravity) drag.y = 0;
-      pivot.add(drag);
-      this.walkLocomotion(dt, offset.multiplyScalar(ratio - 1).add(drag));
-    } else {
-      pivot.add(drag);
-      const position = offset.multiplyScalar(ratio).applyAxisAngle(UP, gesture.turn).add(pivot);
-      if (!table && w.view === 'city') w.collidePoint(position, eye);
-      this.place(position, yaw);
-    }
+    const drag = gesture.pan.applyQuaternion(this.rig.quaternion).multiplyScalar(-panGain(distance, this.S, table));
+    pivot.add(drag);
+    const position = offset.multiplyScalar(ratio).applyAxisAngle(UP, gesture.turn).add(pivot);
+    if (!table && w.view === 'city') w.collidePoint(position, eye);
+    this.place(position, yaw);
     this.engine.touch();
     return true;
   }
@@ -1328,7 +1339,7 @@ export class XRMode {
     if (Math.abs(this.turnRate) <= 0.002 && Math.abs(this.swim.turn) > 0.005) {
       this.place(this.headWorld(), this.headYaw() + this.swim.turn * SWIM_TURN_RATE * dt);
     }
-    return velocity.applyQuaternion(this.rig.quaternion).multiplyScalar(speed * (stroke ? 0.65 : 1));
+    return velocity.applyQuaternion(this.rig.quaternion).multiplyScalar(speed);
   }
 
   private locomotion(dt: number) {
@@ -1339,8 +1350,8 @@ export class XRMode {
     const L = this.side('left');
     const R = this.side('right');
     const eye = this.headWorld();
-    const speed = SPEED[this.scaleMode] * this.S *
-      (this.scaleMode === 'life' ? travelGain(this.world.xrClearance(eye)) : 1);
+    const gain = this.scaleMode === 'life' ? travelGain(this.world.xrClearance(eye)) : 1;
+    const speed = SPEED[this.scaleMode] * this.S * gain;
     const q = this.steerQ();
     let boost = 1;
     if (L >= 0) {
@@ -1366,7 +1377,10 @@ export class XRMode {
     }
     want.clampLength(0, 1).multiplyScalar(speed * boost);
     if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
-    else want.copy(this.swimTarget(dt, speed * 0.7, false));
+    else {
+      const swimSpeed = SWIM_SPEED[this.scaleMode] * this.S * gain;
+      want.copy(this.swimTarget(dt, this.scaleMode === 'life' ? Math.max(HAND_WALK, swimSpeed) : swimSpeed, false));
+    }
     if ((this.follow || this.world.transitioning) && want.lengthSq() < 1e-6) {
       this.vel.set(0, 0, 0);
       return;
@@ -1385,7 +1399,7 @@ export class XRMode {
   }
 
   /** Follow bends with the travel input, never rotate the headset for the user. */
-  private guideCorridor(motion: THREE.Vector3) {
+  private guideCorridor(motion: THREE.Vector3, handMotion: boolean) {
     const speed = motion.length();
     // A recovery between hand pulls must keep the same direction through a bend.
     if (speed < 1e-5) return;
@@ -1400,7 +1414,7 @@ export class XRMode {
     if (Math.abs(longitudinal) < speed * 0.5) return;
     if (!this.corridorFacing) this.corridorFacing = heading.dot(forward) < 0 ? -1 : 1;
     const tangent = longitudinal * this.corridorFacing < 0 ? wr.walkHeading(eye, -1)?.setY(0).normalize() : forward;
-    if (tangent) motion.copy(tangent).multiplyScalar(speed * Math.min(1.7, wr.corridorSpeed() ?? 1));
+    if (tangent) motion.copy(tangent).multiplyScalar(speed * (handMotion ? 1 : Math.min(1.7, wr.corridorSpeed() ?? 1)));
   }
 
   /** Stick, swim, pinch and real headset movement all cross the same door thresholds. */
@@ -1435,17 +1449,17 @@ export class XRMode {
         else if (radius <= 0.14) want.set(0, 0, amount * WALK).applyAxisAngle(UP, this.headYaw());
       }
       if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
-      else if (this.crawl.active) want.copy(this.swimHeading).applyQuaternion(this.rig.quaternion).multiplyScalar(WALK * this.crawl.power);
-      else want.copy(this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity && !canLift));
+      else if (this.crawl.active) want.copy(this.swimHeading).applyQuaternion(this.rig.quaternion).multiplyScalar(HAND_WALK * this.crawl.power);
+      else want.copy(this.swimTarget(dt, HAND_WALK, !wr.zeroGravity && !canLift));
     } else if (this.thumbBusy) {
       this.swim.reset();
       if (!busy) want.copy(this.thumbstick.move).applyQuaternion(this.rig.quaternion).multiplyScalar(WALK);
     }
     if (pinch && !wr.zeroGravity) pinch.y = 0;
-    if (!busy && w.inCorridor) this.guideCorridor(pinch ?? want);
+    if (!busy && w.inCorridor) this.guideCorridor(pinch ?? want, !!pinch || this.crawl.active || this.swim.active);
     else this.corridorFacing = 0;
     if (busy) this.swim.reset();
-    if (pinch) pinch.clampLength(0, RUN * dt);
+    if (pinch) pinch.clampLength(0, HAND_WALK * dt);
     // Only a deliberate downward stroke lifts you off the floor. A horizontal stroke can still walk into a door.
     if (canLift && previousLift === 0 && want.y < Math.max(SWIM_LIFT_THRESHOLD, Math.hypot(want.x, want.z) * 0.55)) {
       want.y = this.vel.y = 0;

@@ -1,8 +1,12 @@
 import * as THREE from 'three';
+import { strokePower } from './stroke';
 
-const DEADZONE = 0.105;
-const FULL_STROKE_SPEED = 1.15;
 const MIN_HAND_SPAN = 0.18;
+
+// A leading arm can help a paired stroke, but it cannot drive a still hand.
+function pairedSpeed(left: number, right: number) {
+  return Math.max(0, Math.min((left + right) / 2, 1.5 * Math.min(left, right)));
+}
 
 /** Velocities are measured in tracking space, before world scale or rig motion. */
 export class Swim {
@@ -90,28 +94,27 @@ export class Swim {
       const paired = Math.min(lp, rp) > 0.045;
       if (alternating && !paired) this.crawl = 0.18;
       else this.crawl = Math.max(0, this.crawl - dt);
-      const speed = paired ? (lp + rp) / 2 : Math.max(lp, rp);
+      const speed = paired ? pairedSpeed(lp, rp) : Math.max(lp, rp);
       this.pull = paired && speed > 0.11 ? this.pull + speed * dt : 0;
       if (strokeDirection || (!paired && (this.crawl > 0 || lp * rp < -0.01))) {
         this.turn = 0;
         this.active = !strokeDirection || this.pull >= 0.022 || this.crawl > 0;
         if (!this.active || (!paired && !alternating)) return this.velocity;
-        const power = THREE.MathUtils.clamp((speed - 0.11) / 0.78, 0, 1);
-        return this.velocity.copy(planar || walkHeading ? forward : direction).multiplyScalar(power);
+        return this.velocity.copy(planar || walkHeading ? forward : direction).multiplyScalar(strokePower(speed));
       }
     }
 
-    // Steer only with opposing strokes, not when one arm leads a paired pull.
+    // On foot, opposing arms always mean a crawl. In flight the slower opposing
+    // hand controls yaw, so bringing the hands closer cannot amplify a turn.
     const tangent = this.axis.set(right.z - left.z, 0, left.x - right.x);
     const span = tangent.length();
     tangent.normalize();
     const lt = l.dot(tangent), rt = r.dot(tangent);
-    const yaw = span >= MIN_HAND_SPAN && lt * rt < 0 ? (lt - rt) / span : 0;
-    this.turn = Math.sign(yaw) * THREE.MathUtils.clamp((Math.abs(yaw) - 0.32) / 1.88, 0, 1);
+    const opposed = !walkHeading && span >= MIN_HAND_SPAN && lt * rt < 0 ? Math.min(Math.abs(lt), Math.abs(rt)) : 0;
+    this.turn = Math.sign(lt) * THREE.MathUtils.smoothstep(opposed, 0.1, 0.65);
+    if (this.turn) return this.velocity;
     this.velocity.addVectors(l, r).normalize();
     const lv = l.dot(this.velocity), rv = r.dot(this.velocity);
-    const shared = Math.min(lv, rv) < 0.035 ? 0 : (lv + rv) / 2;
-    const power = THREE.MathUtils.clamp((shared - DEADZONE) / (FULL_STROKE_SPEED - DEADZONE), 0, 1);
-    return this.velocity.multiplyScalar(power);
+    return this.velocity.multiplyScalar(strokePower(pairedSpeed(lv, rv)));
   }
 }

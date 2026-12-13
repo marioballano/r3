@@ -259,7 +259,7 @@ face buttons.
 | On foot, pull one arm back as the other reaches forward | Crawl toward the door you face. Keep alternating to follow the corridor. |
 | On foot, pinch one index finger to its thumb and pull toward your chest | Pull yourself forward. Open the hand, reach ahead and repeat with the other hand. |
 | In flight, pull one closed hand back while the other reaches forward | Turn toward the hand you pull back. |
-| Pinch and push away, then release and repeat with the other hand | Crawl backward without turning. With open hands, push both away together, then alternate. Pause for a second to reset to forward. |
+| On foot, pinch and push away, then release and repeat with the other hand | Crawl backward without turning. With open hands, pause first, push both hands away together, then alternate. Rest for a second to resume forward travel. |
 | Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
 | Touch the city floor, or point at it and pinch | Descend to street level near the spot you picked. |
 | Point at open sky from the street and pinch | Return to the city overview. |
@@ -281,9 +281,11 @@ Approach **TRUE**, **FALSE** or **BACK** anywhere inside the lit opening. Keep m
 corridor around bends. You can alternate pulls with relaxed hands, or pinch and pull with one hand at a time.
 Moving the thumbstick hand backward retraces your steps. The jump ring follows the slope inside a corridor. You can also point and pinch at a door to skip the walk.
 
-With two index pinches, frame the target between your hands. Pull the scene toward you to approach, or push
-it away to retreat. Pan and travel slow down near objects. In VR, zoom moves your viewpoint. On a tabletop
-it resizes the model. Release either pinch to stop. On foot the same gesture respects walls and doorways.
+With two index pinches, frame the target between your hands. Move both hands together to drag the scene.
+In flight or on a tabletop, spreading your hands from 40 to 60 cm gives roughly 1.5× magnification.
+In flight you move toward the target. On a tabletop the model grows in place.
+On foot, a 10 cm drag moves you about 10 cm in the opposite direction. Spread to step closer or twist to
+turn in place. Release either pinch to stop.
 
 ### WristOS
 

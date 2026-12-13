@@ -140,7 +140,9 @@ function drag({ x = 0, span = 0.4, angle = 0, hz = 90 }) {
     ratio *= grip.ratio;
     turn += grip.turn;
     pan.add(grip.pan);
-    assert.ok(Math.abs(Math.log(grip.ratio)) <= 2.43 / hz);
+    assert.ok(Math.abs(Math.log(grip.ratio)) <= 1.101 / hz);
+    assert.ok(Math.abs(grip.turn) <= (50 * Math.PI / 180) / hz + 1e-12);
+    assert.ok(grip.pan.length() <= 0.751 / hz);
   }
   return { pan, ratio, turn };
 }
@@ -155,7 +157,8 @@ test('translation, twist and zoom do not move the other axes', () => {
   assert.equal(twist.ratio, 1);
   assert.equal(twist.pan.length(), 0);
   const zoom = drag({ span: 0.6 });
-  assert.ok(zoom.ratio > 0.39 && zoom.ratio < 0.45);
+  // Grip width increases by 50%. Allow a little slack for the initial dead band.
+  assert.ok(Math.abs(1 / zoom.ratio - 1.5) < 0.04);
   assert.equal(zoom.turn, 0);
   assert.equal(zoom.pan.length(), 0);
   assert.ok(Math.abs(zoom.ratio - drag({ span: 0.6, hz: 60 }).ratio) < 0.001);
@@ -173,12 +176,39 @@ test('pinch jitter and crossed hands do not jerk the rig', () => {
 });
 
 test('nearby targets move more precisely, with constant angular pan and one-to-one tabletop drag', () => {
-  assert.equal(panGain(10, 1, false, false) * 2, panGain(20, 1, false, false));
-  assert.equal(panGain(100, 25, true, false), 25);
-  assert.equal(panGain(100, 1, false, true), 4);
+  assert.equal(panGain(10, 1, false) * 2, panGain(20, 1, false));
+  assert.equal(panGain(100, 25, true), 25);
+  assert.equal(panGain(1000, 1, false), panGain(100, 1, false));
   assert.ok(travelGain(1) < travelGain(5) && travelGain(5) < travelGain(15));
   assert.equal(travelGain(15), 1);
   assert.equal(travelGain(120), travelGain(500));
+});
+
+test('a tilted grip, a tracking jump and a missed frame cannot add zoom or yaw', () => {
+  const grip = new SceneGesture();
+  for (let i = 0; i < 90; i++) {
+    const gap = i >= 60 ? 0.12 : 0;
+    const left = new Vector3(-0.2 - gap, i / 600, 0);
+    const right = new Vector3(0.2, -i / 600, i === 30 ? 0.12 : 0);
+    grip.update(left, right, i === 60 ? 0.2 : 1 / 90);
+    assert.deepEqual([grip.pan.length(), grip.turn, grip.ratio], [0, 0, 1]);
+  }
+});
+
+test('quick combined gestures are capped and settle without queued motion', () => {
+  for (const hz of [60, 72, 90, 120]) {
+    const grip = new SceneGesture();
+    for (let i = 0; i < hz / 2; i++) {
+      const t = Math.min(1, i / hz * 5);
+      const mid = new Vector3(0.25 * t, 0, 0);
+      const arm = new Vector3(Math.cos(t), 0, Math.sin(t)).multiplyScalar(0.15 + 0.15 * t);
+      grip.update(mid.clone().sub(arm), mid.add(arm), 1 / hz);
+      assert.ok(Math.abs(grip.turn) <= (50 * Math.PI / 180) / hz + 1e-12);
+      assert.ok(Math.abs(Math.log(grip.ratio)) <= 1.101 / hz);
+      assert.ok(grip.pan.length() <= 0.751 / hz);
+    }
+    assert.ok(Math.abs(grip.turn) < 0.0001 && Math.abs(1 - grip.ratio) < 0.0001 && grip.pan.length() < 0.0001);
+  }
 });
 
 test('thumbstick walking has a neutral centre, variable speed and no jump on release', () => {
@@ -289,6 +319,52 @@ test('a lone reach or wrist reacquisition cannot start walking in a room', () =>
   l.z += 0.3;
   crawl.update(0.01, aim, l, undefined, true, false, true);
   assert.equal(crawl.power, 0);
+});
+
+test('equal wrist speeds give a consistent pace across crawls and paired strokes', () => {
+  for (const hz of [60, 72, 90, 120]) {
+    const crawl = new Crawl(), aim = new Vector3(0, 0, -1);
+    const wrist = new Vector3();
+    for (let i = 0; i < hz / 2; i++) {
+      wrist.z += 0.6 / hz;
+      crawl.update(1 / hz, aim, wrist, undefined, true, false, false);
+    }
+    for (const open of [false, true]) {
+      const { swim } = stroke(hz, open, 0.6);
+      assert.ok(Math.abs(crawl.power + swim.velocity.z) < 0.01);
+    }
+    assert.ok(crawl.power > 0.6 && crawl.power < 0.7);
+    for (let i = 0; i < hz / 6; i++) crawl.update(1 / hz, aim, wrist, wrist, true, true, false);
+    assert.ok(!crawl.active, 'holding two grips takes over from a crawl');
+  }
+});
+
+test('physical movement adds no crawl, even with one tracked wrist or a sloping corridor', () => {
+  const dir = new Vector3(0, 0, -1);
+  for (const pinched of [false, true]) {
+    const crawl = new Crawl();
+    for (let i = 0; i < 100; i++) {
+      const head = new Vector3(0, 1.6 - i / 300, i / 150);
+      const wrist = head.clone().add(new Vector3(0.2, -0.3, -0.4));
+      crawl.update(0.01, dir, wrist, pinched ? undefined : wrist, pinched, false, true, head);
+      assert.equal(crawl.power, 0);
+    }
+  }
+});
+
+test('reaching forward after a paired pull never switches the next stroke to reverse', () => {
+  const dir = new Vector3(0, 0, -1);
+  for (const hz of [60, 72, 90, 120]) {
+    const crawl = new Crawl();
+    const wrist = new Vector3();
+    for (const speed of [0.6, -0.6, 0.3, -0.3]) {
+      for (let i = 0; i < hz * 0.3 / Math.abs(speed); i++) {
+        wrist.z += speed / hz;
+        crawl.update(1 / hz, dir, wrist, wrist, false, false, false);
+        assert.ok(crawl.power >= 0);
+      }
+    }
+  }
 });
 
 test('a steady side hold jumps on release and aiming survives a moving wrist', () => {
