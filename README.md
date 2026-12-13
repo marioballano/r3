@@ -281,14 +281,14 @@ With controllers, hold the left grip and click the left stick to open or close i
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.
 - **HELP**: headset gestures and controls.
-- **TERM**: run radare2 commands, recall previous commands and page through output. Tap the on-screen keys or
-  use a paired keyboard. Enter runs a command, Up and Down recall commands, and Page Up and Page Down scroll.
+- **TERM**: run radare2 commands and read up to 14 lines of output at a time. Use the angled keyboard below
+  the display to recall commands, scroll output, or run the command with **Return** on the right. With a
+  paired keyboard, Enter runs a command, Up and Down recall commands, and Page Up and Page Down scroll.
 - **CLIPPY** (experimental): summon or dismiss r2clippy, talk to him, turn **Voice** on or off, start a new
   conversation and reopen earlier replies.
 
-Tap tabs, buttons, and the QWERTY keyboard with either index finger. You can also aim a laser at the screen
-and pinch or pull the trigger. **Shift** enters capital letters, **Symbols** opens punctuation, and **Run**
-executes the command in the current radare2 session.
+Tap tabs, buttons, and the QWERTY keyboard with either index finger. You can also aim a laser at either panel
+and pinch or pull the trigger. **Shift** enters capital letters and **Symbols** opens punctuation.
 
 ### r2clippy in the headset (experimental)
 

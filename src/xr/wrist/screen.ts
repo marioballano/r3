@@ -6,7 +6,7 @@ import * as THREE from 'three';
  * regions behind so the ray can point at them.
  */
 
-export type RowStyle = 'title' | 'addr' | 'body' | 'code' | 'dim' | 'group' | 'item' | 'keys' | 'actions';
+export type RowStyle = 'title' | 'addr' | 'body' | 'code' | 'prompt' | 'dim' | 'group' | 'item' | 'actions';
 
 export interface Row {
   text: string;
@@ -40,27 +40,26 @@ interface Region {
   y1: number;
 }
 
-const W = 640;
-const H = 640;
 const RESOLUTION = 3;
 const HEADER = 52;
-const MONO = '"JetBrains Mono", monospace';
+export const MONO = '"JetBrains Mono", monospace';
+const ROW_HEIGHT: Record<RowStyle, number> = { title: 34, addr: 28, body: 25, code: 28, prompt: 32, dim: 25, group: 26, item: 30, actions: 64 };
 
-export class Screen {
-  readonly mesh: THREE.Mesh;
-  readonly width = W;
-  readonly height = H;
+/** A canvas with matching ray and fingertip hit regions. */
+export class PanelSurface {
+  readonly mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   /** height / width */
-  readonly aspect = H / W;
-  private canvas = document.createElement('canvas');
-  private g: CanvasRenderingContext2D;
+  readonly aspect: number;
+  private readonly canvas = document.createElement('canvas');
+  protected readonly g: CanvasRenderingContext2D;
   private tex: THREE.CanvasTexture;
-  private regions: Region[] = [];
+  protected readonly regions: Region[] = [];
   private readonly uv = new THREE.Vector2();
 
-  constructor(private metres: number) {
-    this.canvas.width = W * RESOLUTION;
-    this.canvas.height = H * RESOLUTION;
+  constructor(private metres: number, readonly width: number, readonly height: number, name: string) {
+    this.aspect = height / width;
+    this.canvas.width = width * RESOLUTION;
+    this.canvas.height = height * RESOLUTION;
     this.g = this.canvas.getContext('2d')!;
     this.g.scale(RESOLUTION, RESOLUTION);
     this.tex = new THREE.CanvasTexture(this.canvas);
@@ -69,19 +68,15 @@ export class Screen {
     // Draw over the world, then let the gloves depth-test against the panel itself.
     const mat = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthFunc: THREE.AlwaysDepth, toneMapped: false, fog: false });
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(metres, metres * this.aspect), mat);
-    this.mesh.name = 'wristos-screen';
+    this.mesh.name = name;
     this.mesh.renderOrder = 1600;
     this.mesh.frustumCulled = false;
   }
 
-  get material() {
-    return this.mesh.material as THREE.MeshBasicMaterial;
-  }
-
   /** The hit region at a uv on the plane, if any. */
   hit(uv: THREE.Vector2): string | null {
-    const x = uv.x * W;
-    const y = (1 - uv.y) * H;
+    const x = uv.x * this.width;
+    const y = (1 - uv.y) * this.height;
     return this.regions.find((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1)?.id ?? null;
   }
 
@@ -91,21 +86,24 @@ export class Screen {
     return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? this.hit(this.uv.set(u, v)) : null;
   }
 
-  private glass(h: number) {
+  protected glass() {
     const g = this.g;
+    const { width: w, height: h } = this;
+    this.regions.length = 0;
+    g.clearRect(0, 0, w, h);
     g.fillStyle = '#0a041a';
-    g.fillRect(0, 0, W, h);
+    g.fillRect(0, 0, w, h);
     g.strokeStyle = 'rgba(0, 240, 255, 0.45)';
     g.lineWidth = 2;
-    g.strokeRect(1, 1, W - 2, h - 2);
+    g.strokeRect(1, 1, w - 2, h - 2);
     g.strokeStyle = '#ff2bd6';
     g.lineWidth = 4;
     const c = Math.min(32, h * 0.3);
     for (const [x, y, dx, dy] of [
       [2, 2, 1, 1],
-      [W - 2, 2, -1, 1],
+      [w - 2, 2, -1, 1],
       [2, h - 2, 1, -1],
-      [W - 2, h - 2, -1, -1],
+      [w - 2, h - 2, -1, -1],
     ]) {
       g.beginPath();
       g.moveTo(x, y + dy * c);
@@ -115,7 +113,7 @@ export class Screen {
     }
   }
 
-  private text(s: string, x: number, y: number, font: string, color: string, glow = 'transparent', max?: number) {
+  protected text(s: string, x: number, y: number, font: string, color: string, glow = 'transparent', max?: number) {
     const g = this.g;
     g.font = font;
     g.fillStyle = color;
@@ -125,12 +123,25 @@ export class Screen {
     g.shadowBlur = 0;
   }
 
+  protected upload() { this.tex.needsUpdate = true; }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+    this.tex.dispose();
+  }
+}
+
+export class Screen extends PanelSurface {
+  constructor(metres: number) {
+    super(metres, 640, 640, 'wristos-screen');
+  }
+
   /** The full screen. */
   draw(f: Frame) {
     const g = this.g;
-    this.regions = [];
-    g.clearRect(0, 0, W, H);
-    this.glass(H);
+    const { width: W, height: H } = this;
+    this.glass();
     g.textBaseline = 'middle';
 
     const handle = 'chrome:grab', close = 'chrome:close';
@@ -181,7 +192,7 @@ export class Screen {
     const footY = H - 30;
     let y = barH + 14;
     for (const r of f.rows) {
-      const h = r.style === 'actions' ? 64 : r.style === 'keys' ? 43 : r.style === 'title' ? 34 : r.style === 'addr' ? 28 : r.style === 'group' ? 26 : r.style === 'item' ? 30 : 25;
+      const h = ROW_HEIGHT[r.style];
       if (y + h > footY - 6) break;
       const cy = y + h / 2;
       if (r.keys?.length) {
@@ -192,7 +203,7 @@ export class Screen {
           const hover = !!hit && hit === f.hover;
           g.fillStyle = active ? '#26748a' : hover ? 'rgba(255,43,214,0.3)' : hit ? 'rgba(0,240,255,0.16)' : '#1c1830';
           g.fillRect(x + 2, y + 2, width - 4, h - 4);
-          this.text(text, x + width / 2, cy, `600 ${r.style === 'actions' ? 23 : 21}px ${MONO}`, hit ? '#f4faff' : '#8586a7', 'transparent', width - 12);
+          this.text(text, x + width / 2, cy, `600 23px ${MONO}`, hit ? '#f4faff' : '#8586a7', 'transparent', width - 12);
           if (hit) this.regions.push({ id: hit, x0: x, y0: y, x1: x + width, y1: y + h });
         });
         g.textAlign = 'left';
@@ -229,7 +240,11 @@ export class Screen {
       } else if (r.style === 'dim') {
         this.text(r.text, pad, cy, `500 16px ${MONO}`, '#b6c4df', 'transparent', W - pad * 2);
       } else if (r.style === 'code') {
-        this.text(r.text, pad, cy, `500 18px ${MONO}`, '#f4f8ff', 'transparent', W - pad * 2);
+        this.text(r.text, pad, cy, `500 22px ${MONO}`, '#f4f8ff', 'transparent', W - pad * 2);
+      } else if (r.style === 'prompt') {
+        g.fillStyle = '#17203a';
+        g.fillRect(pad - 8, y + 3, W - (pad - 8) * 2, h - 6);
+        this.text(r.text, pad, cy, `500 17px ${MONO}`, '#89f5ec', 'transparent', W - pad * 2);
       } else {
         this.text(r.text, pad, cy, `500 18px ${MONO}`, '#dff8ff', 'rgba(0,240,255,0.35)', W - pad * 2);
       }
@@ -251,12 +266,6 @@ export class Screen {
       this.regions.push({ id: 'page:-1', x0: W - 133, y0: footY - 5, x1: W - 72, y1: H });
       this.regions.push({ id: 'page:1', x0: W - 72, y0: footY - 5, x1: W - 10, y1: H });
     }
-    this.tex.needsUpdate = true;
-  }
-
-  dispose() {
-    this.mesh.geometry.dispose();
-    this.material.dispose();
-    this.tex.dispose();
+    this.upload();
   }
 }

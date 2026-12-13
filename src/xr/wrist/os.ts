@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { audio } from '../../audio/audio';
 import { KeyLabels, readKeys } from './keypad';
-import { Screen, type Frame, type Row } from './screen';
+import { Screen, type Frame, type PanelSurface, type Row } from './screen';
+import { TerminalKeyboard } from './terminalKeyboard';
 import { isItem, TABS, type Item, type WristCtx } from './tabs';
 import { development } from './development';
 import type { TouchSurface } from '../../scene/touch';
@@ -10,6 +11,8 @@ const PANEL_W = 0.5;
 const PANEL_DISTANCE = 0.55;
 const PAGE = 9;
 const LIVE_TABS = [...TABS, development];
+const newContact = () => ({ armed: false, tracking: false, last: new THREE.Vector3(), hover: null as string | null });
+type Contact = ReturnType<typeof newContact>;
 
 export interface WristFx {
   /** haptic pulse on a controller */
@@ -18,6 +21,8 @@ export interface WristFx {
 
 export class WristOS {
   readonly screen = new Screen(PANEL_W);
+  private readonly keyboard = new TerminalKeyboard(PANEL_W);
+  private readonly terminalSurfaces = [this.screen.mesh, this.keyboard.mesh];
   grabbedBy: number | null = null;
   private readonly relativeRotation = new THREE.Quaternion();
   private readonly lastWrist = new THREE.Vector3();
@@ -36,7 +41,7 @@ export class WristOS {
   private readonly raycaster = new THREE.Raycaster();
   private hover: string | null = null;
   private readonly taps = Array.from({ length: 2 }, () => ({
-    armed: false, tracking: false, last: new THREE.Vector3(), activatedAt: -Infinity, hover: null as string | null,
+    screen: newContact(), keyboard: newContact(), activatedAt: -Infinity, activatedRegion: null as string | null,
   }));
   /** where the ray meets the screen (world), if it does */
   rayPoint: THREE.Vector3 | null = null;
@@ -51,6 +56,13 @@ export class WristOS {
     private readonly fx: WristFx,
   ) {
     this.screen.mesh.visible = false;
+    const keys = this.keyboard.mesh;
+    const angle = -Math.PI * 0.35;
+    const halfDepth = keys.geometry.parameters.height / 2;
+    keys.rotation.x = angle;
+    keys.position.set(0, -PANEL_W / 2 - halfDepth * Math.cos(angle) - 0.004, -halfDepth * Math.sin(angle));
+    keys.visible = false;
+    this.screen.mesh.add(keys);
   }
 
   get visible() { return this.screen.mesh.visible; }
@@ -74,6 +86,7 @@ export class WristOS {
 
   hide() {
     this.screen.mesh.visible = false;
+    this.keyboard.mesh.visible = false;
     this.labels?.setPanelOrder(0);
     this.grabbedBy = null;
     this.resetTouches();
@@ -85,8 +98,8 @@ export class WristOS {
 
   private resetTouches() {
     for (const tap of this.taps) {
-      tap.armed = tap.tracking = false;
-      tap.hover = null;
+      this.clearContact(tap.screen);
+      this.clearContact(tap.keyboard);
     }
   }
 
@@ -137,8 +150,8 @@ export class WristOS {
   // ---------------------------------------------------------------- frame
   update() {
     if (!this.visible) return;
-    this.screen.mesh.updateWorldMatrix(true, false);
     if (this.dirty || ++this.frame % 8 === 0) this.refresh();
+    this.screen.mesh.updateWorldMatrix(true, this.keyboard.mesh.visible);
   }
 
   // ---------------------------------------------------------------- content
@@ -183,13 +196,20 @@ export class WristOS {
       }
       k++;
     }
-    const footer = this.inTerminalTab ? 'Tap keys or use a paired keyboard' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
-    const hover = this.grabbedBy !== null ? 'chrome:grab' : this.taps[1].hover ?? this.taps[0].hover ?? this.hover;
+    const keyboardVisible = this.inTerminalTab && c.ready;
+    this.keyboard.mesh.visible = keyboardVisible;
+    const footer = keyboardVisible ? 'Return runs · Output ▲/▼ scrolls' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
+    const hovered = this.grabbedBy !== null ? 'chrome:grab' : this.taps[1].screen.hover ?? this.taps[0].screen.hover ?? this.hover;
+    const hover = hovered?.startsWith('term:') ? null : hovered;
     const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover };
     const key = JSON.stringify(frame);
     if (key !== this.drawn) {
       this.drawn = key;
       this.screen.draw(frame);
+    }
+    if (keyboardVisible) {
+      const aim = this.hover?.startsWith('term:') ? this.hover : null;
+      this.keyboard.draw(c.terminal.keyboardState, this.taps[1].keyboard.hover ?? this.taps[0].keyboard.hover ?? aim);
     }
     this.dirty = false;
   }
@@ -221,8 +241,10 @@ export class WristOS {
     const count = this.tabCount;
     this.tab = (i + count) % count;
     if (live && !this.inSourceTab) live.source.editing = false;
+    if (!this.inTerminalTab) this.keyboard.mesh.visible = false;
     this.cursor = 0;
     this.hover = null;
+    this.resetTouches();
     this.dirty = true;
   }
 
@@ -235,16 +257,19 @@ export class WristOS {
     return true;
   }
 
-  /** The active hand's aim ray: whether it is on the screen (which then takes it from the world). */
+  /** The active hand's aim ray, intercepted by the closest WristOS surface. */
   ray(r: THREE.Ray | null): boolean {
     let hover: string | null = null;
     this.rayPoint = null;
     if (r && this.visible && this.grabbedBy === null) {
       this.raycaster.ray.copy(r);
-      const hit = this.raycaster.intersectObject(this.screen.mesh, false)[0];
+      const hits = this.keyboard.mesh.visible && this.inTerminalTab
+        ? this.raycaster.intersectObjects(this.terminalSurfaces, false)
+        : this.raycaster.intersectObject(this.screen.mesh, false);
+      const hit = hits[0];
       if (hit?.uv) {
-        this.rayPoint = hit.point.clone();
-        hover = this.screen.hit(hit.uv);
+        this.rayPoint = hit.point;
+        hover = (hit.object === this.keyboard.mesh ? this.keyboard : this.screen).hit(hit.uv);
       }
     }
     if (hover !== this.hover) {
@@ -258,38 +283,53 @@ export class WristOS {
   /** Trigger while the ray is on the screen: press what it points at. False if it isn't on the screen. */
   get pointedRegion() { return this.hover; }
 
-  recentTap(hand: number) {
-    return performance.now() - this.taps[hand].activatedAt <= 220;
+  recentTap(hand: number, region?: string) {
+    const tap = this.taps[hand];
+    return performance.now() - tap.activatedAt <= 220 && (region === undefined || tap.activatedRegion === region);
   }
 
   nearControl(point: THREE.Vector3) {
     if (!this.visible) return false;
-    const p = this.screen.mesh.worldToLocal(this.tapLocal.copy(point));
-    return p.z >= -0.025 && p.z <= 0.085 && this.screen.localHit(p) !== null;
+    const near = (panel: PanelSurface) => {
+      const p = panel.mesh.worldToLocal(this.tapLocal.copy(point));
+      return p.z >= -0.025 && p.z <= 0.085 && panel.localHit(p) !== null;
+    };
+    return near(this.screen) || (this.keyboard.mesh.visible && this.inTerminalTab && near(this.keyboard));
   }
 
   click(hand: number, target = this.hover): boolean {
     if (!this.visible || !target) return false;
-    if (!this.recentTap(hand)) this.activateRegion(target);
+    if (!this.recentTap(hand, target)) this.activateRegion(target);
     return true;
   }
 
   touch(point: THREE.Vector3 | null, hand: number): TouchSurface | null {
     const tap = this.taps[hand];
     if (!point || !this.visible || this.grabbedBy !== null) {
-      tap.armed = tap.tracking = false;
-      if (tap.hover) this.dirty = true;
-      tap.hover = null;
+      this.clearContact(tap.screen);
+      this.clearContact(tap.keyboard);
       return null;
     }
-    const m = this.screen.mesh;
+    const screen = this.poke(this.screen, tap.screen, point, hand);
+    const keys = this.keyboard.mesh.visible && this.inTerminalTab ? this.poke(this.keyboard, tap.keyboard, point, hand) : null;
+    return screen && keys ? (screen.point.distanceToSquared(point) <= keys.point.distanceToSquared(point) ? screen : keys) : screen ?? keys;
+  }
+
+  private clearContact(contact: Contact) {
+    contact.armed = contact.tracking = false;
+    if (contact.hover) this.dirty = true;
+    contact.hover = null;
+  }
+
+  private poke(panel: PanelSurface, tap: Contact, point: THREE.Vector3, hand: number): TouchSurface | null {
+    const m = panel.mesh;
     const local = m.worldToLocal(this.tapLocal.copy(point));
     const prior = tap.last;
     const crossingDepth = 0.02;
     const crossed = tap.armed && tap.tracking && prior.z > crossingDepth && local.z <= crossingDepth &&
       prior.distanceToSquared(local) < 0.15 ** 2;
-    const hit = crossed ? this.screen.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - crossingDepth) / (prior.z - local.z))) : null;
-    const hover = local.z >= -0.025 && local.z <= 0.085 ? this.screen.localHit(local) : null;
+    const hit = crossed ? panel.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - crossingDepth) / (prior.z - local.z))) : null;
+    const hover = local.z >= -0.025 && local.z <= 0.085 ? panel.localHit(local) : null;
     if (hover !== tap.hover) this.dirty = true;
     tap.hover = hover;
     prior.copy(local);
@@ -298,8 +338,9 @@ export class WristOS {
     else if (local.z <= crossingDepth) tap.armed = false;
     if (!hit || hit === 'chrome:grab') return null;
     const normal = new THREE.Vector3(0, 0, 1).transformDirection(m.matrixWorld);
-    return { key: this.screen, point: m.localToWorld(this.tapPoint.clone()), normal, use: () => {
-      tap.activatedAt = performance.now();
+    return { key: panel, point: m.localToWorld(this.tapPoint.clone()), normal, use: () => {
+      this.taps[hand].activatedAt = performance.now();
+      this.taps[hand].activatedRegion = hit;
       this.activateRegion(hit);
     } };
   }
@@ -309,7 +350,7 @@ export class WristOS {
     if (h === 'chrome:grab' || !h) return;
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
-    else if (h?.startsWith('term:')) this.ctx().terminal.press(h.slice(5));
+    else if (h?.startsWith('term:') && this.inTerminalTab && this.keyboard.mesh.visible) this.ctx().terminal.press(h.slice(5));
     else if (h?.startsWith('page:')) {
       const pages = Math.ceil(this.items.length / PAGE);
       const page = Math.floor(this.cursor / PAGE);

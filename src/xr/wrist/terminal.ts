@@ -1,10 +1,11 @@
 import type { Row } from './screen';
 import type { Tab } from './tabs';
+import type { KeyboardState } from './terminalKeyboard';
 
-const LETTERS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
-const SYMBOLS = ['!@#$%^&*()', '-_=+[]{}\\|', `;:'",.<>/?`, '`~'];
 const OUTPUT_LINES = 160;
-const VISIBLE_LINES = 4;
+const VISIBLE_LINES = 14;
+const OUTPUT_COLUMNS = 44;
+const OUTPUT_WRAP = new RegExp(`.{1,${OUTPUT_COLUMNS}}`, 'gu');
 const MAX_COMMAND = 1024;
 type RunCommand = (command: string, write: (text: string) => void, cols: number) => Promise<void>;
 
@@ -22,9 +23,9 @@ export class WristTerminal {
 
   private write(text: string) {
     const plain = text.slice(-24000).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
-    const lines = plain.replace(/\t/g, '  ').trimEnd().split('\n').flatMap(line => line.match(/.{1,52}/gu) ?? ['']);
+    const lines = plain.replace(/\t/g, '  ').trimEnd().split('\n').flatMap(line => line.match(OUTPUT_WRAP) ?? ['']);
     this.output = [...this.output, ...lines].slice(-OUTPUT_LINES);
-    this.scroll = 0;
+    if (this.scroll) this.scrollBy(lines.length);
   }
 
   private async submit() {
@@ -33,10 +34,11 @@ export class WristTerminal {
     if (cmd !== this.history.at(-1)) this.history = [...this.history, cmd].slice(-60);
     this.cursor = this.history.length;
     this.draft = '';
+    this.scroll = 0;
     this.write(`> ${cmd}`);
     this.busy = true;
     try {
-      await this.runCommand(cmd, text => this.write(text), 52);
+      await this.runCommand(cmd, text => this.write(text), OUTPUT_COLUMNS);
     } catch (e) {
       this.write(e instanceof Error ? e.message : String(e));
     } finally {
@@ -92,24 +94,16 @@ export class WristTerminal {
   rows(ready: boolean): Row[] {
     if (!ready) return [{ text: 'Open a binary to use the terminal', style: 'dim' }];
     const end = this.output.length - this.scroll;
-    const rows: Row[] = [{ text: `> ${this.draft.length > 49 ? '…' : ''}${this.draft.slice(-49)}▏`, style: 'addr' }];
     const lines = this.output.slice(Math.max(0, end - VISIBLE_LINES), end);
-    for (let i = 0; i < VISIBLE_LINES; i++) rows.push({ text: lines[i] ?? '', style: 'code' });
-    const button = (text: string, id: string) => ({ text, hit: `term:${id}` });
-    rows.push({ text: '', style: 'keys', keys: [
-      button(this.busy ? 'Running…' : 'Run', 'run'), button('Prev cmd', 'prev'), button('Next cmd', 'next'),
-      button('Older ▲', 'older'), button('Newer ▼', 'newer'),
-    ] });
-    for (const row of this.symbols ? SYMBOLS : LETTERS) {
-      const chars = this.shifted ? row.toUpperCase() : row;
-      rows.push({ text: '', style: 'keys', keys: [...chars].map(char => button(char, `char:${char}`)) });
-    }
-    rows.push({ text: '', style: 'keys', keys: [
-      button(this.symbols ? 'ABC' : 'Symbols', 'symbols'),
-      ...(!this.symbols ? [button(this.shifted ? 'SHIFT ON' : 'Shift', 'shift')] : []),
-      button('Space', 'space'), button('⌫', 'erase'),
-    ] });
+    const firstLine = VISIBLE_LINES - lines.length;
+    const rows: Row[] = [];
+    for (let i = 0; i < VISIBLE_LINES; i++) rows.push({ text: lines[i - firstLine] ?? '', style: 'code' });
+    rows.push({ text: `> ${this.draft.length > 53 ? '…' : ''}${this.draft.slice(-53)}▏`, style: 'prompt' });
     return rows;
+  }
+
+  get keyboardState(): KeyboardState {
+    return { shifted: this.shifted, symbols: this.symbols, busy: this.busy };
   }
 }
 
