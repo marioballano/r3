@@ -130,7 +130,10 @@ try {
   await page.locator('.look-hint').waitFor({ state: 'hidden' });
 
   await page.evaluate(`(async () => {
-    const { audio } = await import('/src/audio/audio.ts');
+    // Vite can stamp the loaded module after a hot update. Observe the same instance as the rig.
+    const url = performance.getEntriesByType('resource').map(e => e.name)
+      .filter(name => new URL(name).pathname === '/src/audio/audio.ts').at(-1);
+    const { audio } = await import(url ?? '/src/audio/audio.ts');
     window.__steps = 0;
     const play = audio.footstep.bind(audio);
     audio.footstep = (sprinting) => { window.__steps++; play(sprinting); };
