@@ -231,8 +231,8 @@ const help: Tab = {
           'R grip + A  walk the streets',
         ]
       : [
-          'L stick walk · grip run',
-          c.room?.zeroGravity ? 'R stick turn · rise / sink' : 'R stick turn',
+          'L stick walk / strafe · grip run',
+          c.room?.zeroGravity ? 'R stick turn · rise / sink' : 'R stick walk forward / back · turn',
           c.inside ? 'A take the exit you face' : 'walk through a lit arch to enter',
           c.inside ? 'B previous view' : 'A enter the door in front',
           c.inside ? '' : 'B previous view · R grip + A orbit',
@@ -242,16 +242,16 @@ const help: Tab = {
       head: [
         { text: 'HANDS · CLOSE WRISTOS TO MOVE', style: 'group' },
         { text: 'Point and pinch index to thumb to select', style: 'dim' },
-        { text: 'Right thumb on index: tap to cast/land · swipe to turn', style: 'dim' },
-        { text: 'Two index pinches: slide to turn · spread to zoom', style: 'dim' },
+        { text: 'Thumb on side of right index · hold and move hand to walk', style: 'dim' },
+        { text: 'Tap to cast · aim with wrist · tap to jump · swipe to turn', style: 'dim' },
+        { text: 'Two pinches · drag to pan · twist to turn · spread to zoom', style: 'dim' },
         { text: 'Open hands: sweep back to swim · reach forward to reset', style: 'dim' },
         { text: 'Close both hands for reverse and precise steering', style: 'dim' },
-        { text: c.walking ? 'Touch a door or point and pinch to use it' : 'Hold both hands open, then lower them for street', style: 'dim' },
+        { text: c.walking ? 'Walk through doors · point and pinch to skip the walk' : 'Hold both hands open, then lower them for street', style: 'dim' },
         { text: 'CONTROLLERS', style: 'group' },
         ...lines.filter(Boolean).map((text): Row => ({ text, style: 'dim' })),
-        { text: 'WRIST OS', style: 'group' },
+        { text: 'WRIST OS · TAP LEFT FOREARM TO TOGGLE', style: 'group' },
         { text: 'Tap or aim and pinch · grab title bar to move', style: 'dim' },
-        { text: 'Tap your left forearm to open or close WristOS', style: 'dim' },
       ],
       items: [],
     };

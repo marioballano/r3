@@ -229,7 +229,8 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | right stick | turn smoothly left or right · rise / sink when flying |
 | right grip + right-stick flick | core: walk the control flow (↓ fall-through, → taken, ↑ predecessor, ← back) |
 | right grip + A | walk the streets (like `G`), and back to orbit from the street |
-| on foot: left stick (+ grip to run) | walk where your right hand points; walk through a lit arch to enter its building |
+| left stick on foot (+ grip to run) | walk or strafe relative to the direction you face |
+| right stick on foot | push forward or pull back to walk, move sideways to turn. In zero gravity, up and down control height |
 | on foot: A · B | enter the door in front or take the room exit you face · return to the previous view |
 | left stick click · right stick click | focus depth 1/2/3 · overview |
 | left grip + X / Y | previous / next WristOS tab |
@@ -243,9 +244,10 @@ face buttons.
 | Hand movement | Action |
 |---|---|
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
-| Tap your right thumb against the side of your index finger | Cast a curved teleport line. Aim at a landing spot and tap again to move there. |
-| Swipe your right thumb left or right along the side of your index finger | Turn smoothly in that direction. |
-| Pinch both index fingers to their thumbs | Move both hands sideways together to rotate. Spread them apart to zoom in or bring them together to zoom out. |
+| Hold your right thumb against the side of your index finger | Move the whole hand forward, back or sideways to travel. Return to the centre of the pad or release to stop. |
+| Tap the same spot briefly | Cast a curved jump arc. Aim with your wrist and tap again to jump to the ring. |
+| Swipe your right thumb left or right along the side of your index finger | Turn smoothly in that direction. Keep the thumb displaced to continue turning. |
+| Pinch both index fingers to their thumbs | Move both hands together to pan. Twist the pair to turn. Spread them apart to zoom in or bring them together to zoom out. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
 | Sweep both open hands outward and back, then reach forward again | Swim where you look. The forward reach recovers the stroke. |
 | Make two loose fists or pinch each thumb to its middle finger, then pull back or push forward | Swim forward or backward. |
@@ -262,12 +264,18 @@ swimming back. You can lift off in streets and rooms, pass over roofs in the cit
 Room ceilings cap your rise, and corridors keep you on the passage floor. On foot, **STATUS** offers a way
 back to the street or city overview.
 
-Start the two-index pinch while looking toward the part of the city you want to explore. In VR, zoom moves
-your viewpoint toward or away from the city. In tabletop view it resizes the model. Release either pinch to
-stop. On foot, the gesture follows walk collisions and corridors retain their walking controls.
+For the right-hand thumbstick, close WristOS and touch the side of the index finger between the knuckles.
+Hold until a small pad appears under your wrist. Move about 3 cm from centre to start and 11 cm for full speed.
+The curved arc replaces the selection lasers. A short tap keeps the arc out for aiming. Tilt your whole hand to
+move the landing ring. Tap again to jump, or tap with no ring to cancel. A red arc means you cannot land there.
+Releasing after a walk or turn never confirms a jump.
 
-For teleporting, keep WristOS closed and touch the side of your right index finger between the knuckles.
-A cyan ring marks where you'll land. Tap again with no ring to stow the line.
+Approach **TRUE**, **FALSE** or **BACK** anywhere inside the lit opening. Keep moving forward to follow the
+corridor around bends. Pull back to retrace your steps. You can also point and pinch at a door to skip the walk.
+
+With two index pinches, frame the target between your hands. Pull the scene toward you to approach, or push
+it away to retreat. Pan and travel slow down near objects. In VR, zoom moves your viewpoint. On a tabletop
+it resizes the model. Release either pinch to stop. On foot the same gesture respects walls and doorways.
 
 ### WristOS
 
