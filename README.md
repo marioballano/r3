@@ -284,8 +284,9 @@ Moving the thumbstick hand backward retraces your steps. The jump ring follows t
 With two index pinches, frame the target between your hands. Move both hands together to drag the scene.
 In flight or on a tabletop, spreading your hands from 40 to 60 cm gives roughly 1.5× magnification.
 In flight you move toward the target. On a tabletop the model grows in place.
-On foot, a 10 cm drag moves you about 10 cm in the opposite direction. Spread to step closer or twist to
-turn in place. Release either pinch to stop.
+On foot, a 20 cm pull moves you about a metre. Crawling and dragging the ground with two pinches
+use the same pace in both directions. Spread to step closer or twist to turn in place.
+Release either pinch to stop dragging.
 
 ### WristOS
 

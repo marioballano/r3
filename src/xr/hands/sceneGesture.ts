@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { STROKE_SPEED } from './stroke';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const MIN_SPAN = 0.12;
@@ -18,6 +19,8 @@ export class SceneGesture {
   private readonly lastRight = new THREE.Vector3();
   private logSpan = 0;
   private primed = false;
+
+  constructor(private readonly walking = false) {}
 
   update(left: THREE.Vector3, right: THREE.Vector3, dt: number) {
     this.pan.set(0, 0, 0);
@@ -55,7 +58,7 @@ export class SceneGesture {
     mid.sub(this.midpoint);
     this.pan.setLength(step(mid.length(), 0.006));
     this.midpoint.add(this.pan);
-    this.pan.clampLength(0, PAN_RATE * dt);
+    this.pan.clampLength(0, (this.walking ? STROKE_SPEED : PAN_RATE) * dt);
     const spread = step(logSpan - this.logSpan, 0.014 / span);
     this.logSpan += spread;
     // A 50% wider grip magnifies the target by about 50%.

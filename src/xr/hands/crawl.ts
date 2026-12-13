@@ -35,7 +35,7 @@ class Arm {
     const motion = alongPath(delta, forward, corridor);
     const shared = MathUtils.clamp(body, Math.min(0, motion), Math.max(0, motion));
     const velocity = (motion - shared) / dt;
-    this.speed = MathUtils.damp(this.speed, velocity, 23, dt);
+    this.speed = MathUtils.damp(this.speed, velocity, 36, dt);
     if (this.speed * this.pull < 0) this.pull = 0;
     if (Math.abs(this.speed) > 0.075) {
       this.pull += this.speed * dt;
@@ -82,7 +82,7 @@ export class Crawl {
     this.reverse = Math.max(0, this.reverse - dt);
     this.releasing = Math.max(0, this.releasing - dt);
     if (Math.max(Math.abs(l), Math.abs(r)) < 0.1) this.recovering = Math.max(0, this.recovering - dt);
-    const threshold = this.active ? 0.012 : 0.032;
+    const threshold = this.active ? 0.012 : leftGrab || rightGrab || l * r < -0.01 ? 0.018 : 0.032;
     let speed = 0;
     if (leftGrab || rightGrab) {
       // Only a closed pinch drives this stroke. Opening to reach for the next grip is free.

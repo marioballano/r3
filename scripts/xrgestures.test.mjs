@@ -5,6 +5,7 @@ import { Vector3, Quaternion, Ray } from 'three';
 import { indexPinch, swimGrip } from '../src/xr/hands/grasp.ts';
 import { Thumbstick } from '../src/xr/hands/thumbstick.ts';
 import { Crawl } from '../src/xr/hands/crawl.ts';
+import { WALK_DRAG_GAIN, WALK_HAND_SPEED } from '../src/xr/hands/stroke.ts';
 import { Swim } from '../src/xr/hands/swim.ts';
 import { StreetGesture } from '../src/xr/hands/streetGesture.ts';
 import { SceneGesture, panGain, travelGain } from '../src/xr/hands/sceneGesture.ts';
@@ -336,6 +337,28 @@ test('equal wrist speeds give a consistent pace across crawls and paired strokes
     assert.ok(crawl.power > 0.6 && crawl.power < 0.7);
     for (let i = 0; i < hz / 6; i++) crawl.update(1 / hz, aim, wrist, wrist, true, true, false);
     assert.ok(!crawl.active, 'holding two grips takes over from a crawl');
+  }
+});
+
+test('a crawl and a two-hand ground drag cover the same distance at the same pace', () => {
+  for (const hz of [60, 72, 90, 120]) for (const speed of [0.35, 0.6, 0.9, 1.4, -0.6]) {
+    const crawl = new Crawl(), drag = new SceneGesture(true);
+    const aim = new Vector3(0, 0, -1), l = new Vector3(-0.2, 1, -0.5), r = l.clone().setX(0.2);
+    let pulled = 0, panned = 0;
+    for (let i = 0; i <= hz / 2; i++) {
+      l.z = r.z = -0.5 + speed * i / hz;
+      crawl.update(1 / hz, aim, l, undefined, true, false, false);
+      drag.update(l, r, 1 / hz);
+      const step = WALK_HAND_SPEED * crawl.power / hz;
+      const pan = WALK_DRAG_GAIN * drag.pan.z;
+      if (i > hz * 0.2) assert.ok(Math.abs(step - pan) * hz < 0.025);
+      pulled += step;
+      panned += pan;
+    }
+    assert.ok(Math.abs(pulled - panned) < 0.1, JSON.stringify({ hz, speed, pulled, panned }));
+    if (speed === 0.6) assert.ok(pulled > 1.3 && pulled < 1.51);
+    crawl.update(1 / hz, aim, l, undefined, false, false, false);
+    assert.equal(crawl.power, 0);
   }
 });
 

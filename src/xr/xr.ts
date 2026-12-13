@@ -12,6 +12,7 @@ import { StreetGesture } from './hands/streetGesture';
 import { SceneGesture, panGain, travelGain } from './hands/sceneGesture';
 import { Swim } from './hands/swim';
 import { Crawl } from './hands/crawl';
+import { WALK_DRAG_GAIN, WALK_HAND_SPEED } from './hands/stroke';
 import { ThumbPad, Thumbstick } from './hands/thumbstick';
 import { HandTeleport } from './hands/teleport';
 import { FINGERTIPS, indexPinch, openWrist, swimGrip } from './hands/grasp';
@@ -37,7 +38,7 @@ const GIANT = 12;
 /** on foot (walk mode), metres per second: walking, and running with the left grip */
 const WALK = 3.5;
 const RUN = 9;
-const HAND_WALK = 2.4;
+const SWIM_NEAR = 2.4;
 const SWIM_SPEED: Record<Scale, number> = { life: 8, giant: 2, table: 0.25 };
 const SWIM_LIFT_THRESHOLD = 0.65;
 /** sub-step length for walk collisions (as on the desktop: arches and doorways are thin) */
@@ -1235,7 +1236,7 @@ export class XRMode {
         if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ).setY(0);
       }
       direction.normalize();
-      const gesture = new SceneGesture();
+      const gesture = new SceneGesture(walking && !w.rig.zeroGravity);
       gesture.update(this.leftPinch, this.rightPinch, dt);
       if (walking) {
         this.scenePinch = { gesture, walking, direction };
@@ -1271,10 +1272,10 @@ export class XRMode {
     this.turnRate = dt > 0 ? gesture.turn / dt : 0;
     const yaw = this.headYaw() + gesture.turn;
     if (grip.walking) {
-      // Grab the ground at arm's length. The same spread moves the same distance
-      // facing a wall or the skyline, and reversing it retraces the step.
+      // Use the same hand-to-floor gain as a crawl. Keep spread independent of drag.
       if (gesture.turn) this.place(eye, yaw);
-      const step = gesture.pan.negate().addScaledVector(grip.direction, -Math.log(gesture.ratio));
+      const step = gesture.pan.multiplyScalar(w.rig.zeroGravity ? -1 : -WALK_DRAG_GAIN)
+        .addScaledVector(grip.direction, -Math.log(gesture.ratio));
       this.walkLocomotion(dt, step.applyQuaternion(this.rig.quaternion));
       this.engine.touch();
       return true;
@@ -1379,7 +1380,7 @@ export class XRMode {
     if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
     else {
       const swimSpeed = SWIM_SPEED[this.scaleMode] * this.S * gain;
-      want.copy(this.swimTarget(dt, this.scaleMode === 'life' ? Math.max(HAND_WALK, swimSpeed) : swimSpeed, false));
+      want.copy(this.swimTarget(dt, this.scaleMode === 'life' ? Math.max(SWIM_NEAR, swimSpeed) : swimSpeed, false));
     }
     if ((this.follow || this.world.transitioning) && want.lengthSq() < 1e-6) {
       this.vel.set(0, 0, 0);
@@ -1432,6 +1433,8 @@ export class XRMode {
     const R = this.side('right');
     const sprint = L >= 0 && !!this.gamepad(L)!.buttons[1]?.pressed;
     const speed = sprint ? RUN : WALK;
+    const handSpeed = wr.zeroGravity ? SWIM_NEAR : WALK_HAND_SPEED;
+    let crawling = false;
     if (!busy && !pinch && !this.thumbBusy) {
       const left = L >= 0 ? this.stick(this.gamepad(L)!) : { x: 0, y: 0 };
       const right = R >= 0 ? this.stick(this.gamepad(R)!) : { x: 0, y: 0 };
@@ -1449,8 +1452,13 @@ export class XRMode {
         else if (radius <= 0.14) want.set(0, 0, amount * WALK).applyAxisAngle(UP, this.headYaw());
       }
       if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
-      else if (this.crawl.active) want.copy(this.swimHeading).applyQuaternion(this.rig.quaternion).multiplyScalar(HAND_WALK * this.crawl.power);
-      else want.copy(this.swimTarget(dt, HAND_WALK, !wr.zeroGravity && !canLift));
+      else if (this.crawl.active) {
+        crawling = true;
+        want.copy(this.swimHeading).applyQuaternion(this.rig.quaternion).multiplyScalar(handSpeed * this.crawl.power);
+      } else {
+        want.copy(this.swimTarget(dt, handSpeed, !wr.zeroGravity && !canLift));
+        if (!wr.zeroGravity) want.y *= SWIM_NEAR / handSpeed;
+      }
     } else if (this.thumbBusy) {
       this.swim.reset();
       if (!busy) want.copy(this.thumbstick.move).applyQuaternion(this.rig.quaternion).multiplyScalar(WALK);
@@ -1459,12 +1467,14 @@ export class XRMode {
     if (!busy && w.inCorridor) this.guideCorridor(pinch ?? want, !!pinch || this.crawl.active || this.swim.active);
     else this.corridorFacing = 0;
     if (busy) this.swim.reset();
-    if (pinch) pinch.clampLength(0, HAND_WALK * dt);
+    if (pinch) pinch.clampLength(0, handSpeed * dt);
     // Only a deliberate downward stroke lifts you off the floor. A horizontal stroke can still walk into a door.
     if (canLift && previousLift === 0 && want.y < Math.max(SWIM_LIFT_THRESHOLD, Math.hypot(want.x, want.z) * 0.55)) {
       want.y = this.vel.y = 0;
     }
     if (busy || pinch) this.vel.set(0, 0, 0);
+    // Crawl already filters wrist velocity. A second easing pass eats short pulls and coasts on release.
+    else if (crawling) this.vel.copy(want);
     else this.vel.lerp(want, 1 - Math.exp(-dt * (want.lengthSq() ? 13 : 20)));
     const lift = previousLift + this.vel.y * dt;
     this.swimLift = canLift ? THREE.MathUtils.clamp(lift, 0, liftLimit) : 0;
