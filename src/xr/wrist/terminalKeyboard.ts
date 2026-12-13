@@ -16,20 +16,20 @@ export interface KeyboardState {
 
 export class TerminalKeyboard extends PanelSurface {
   private drawn = '';
-  private readonly flashes = new Map<string, number>();
+  private readonly flashes = new Map<string, number | null>();
 
   constructor(metres: number) {
     super(metres, 640, 308, 'wristos-terminal-keyboard');
   }
 
-  flash(region: string, now: number) {
-    this.flashes.set(region.toLowerCase(), now + PRESS_FLASH_MS);
+  flash(region: string) {
+    this.flashes.set(region.toLowerCase(), null);
   }
 
   expireFlashes(now: number) {
     let changed = false;
     for (const [region, until] of this.flashes) {
-      if (now < until) continue;
+      if (until === null || now < until) continue;
       this.flashes.delete(region);
       changed = true;
     }
@@ -37,6 +37,11 @@ export class TerminalKeyboard extends PanelSurface {
   }
 
   draw({ shifted, mode, busy }: KeyboardState, hover: string | null) {
+    // Start the flash on the first frame that displays it, even after a slow XR frame.
+    const now = performance.now();
+    for (const [region, until] of this.flashes) {
+      if (until === null) this.flashes.set(region, now + PRESS_FLASH_MS);
+    }
     const key = JSON.stringify([shifted, mode, busy, hover, ...this.flashes.keys()]);
     if (key === this.drawn) return;
     this.drawn = key;

@@ -364,7 +364,7 @@ export class WristOS {
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
     else if (h.startsWith('term:') && this.inTerminalTab && this.keyboard.mesh.visible) {
-      this.keyboard.flash(h, performance.now());
+      this.keyboard.flash(h);
       this.ctx().terminal.press(h.slice(5));
     }
     else if (h?.startsWith('page:')) {
