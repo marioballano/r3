@@ -1,7 +1,8 @@
 import type { Row } from './screen';
 import type { Tab } from './tabs';
 
-const KEYSETS = ['abcdefghijklmnopqrstuvwxyz0123456789', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', `!@#$%^&*()-_=+[]{}\\|;:'",.<>/?` + '`~'];
+const LETTERS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+const SYMBOLS = ['!@#$%^&*()', '-_=+[]{}\\|', `;:'",.<>/?`, '`~'];
 const OUTPUT_LINES = 160;
 const VISIBLE_LINES = 4;
 const MAX_COMMAND = 1024;
@@ -13,7 +14,8 @@ export class WristTerminal {
   private history: string[] = [];
   private cursor = 0;
   private scroll = 0;
-  private keyset = 0;
+  private shifted = false;
+  private symbols = false;
   private busy = false;
 
   constructor(private readonly runCommand: RunCommand) {}
@@ -69,10 +71,15 @@ export class WristTerminal {
   }
 
   press(id: string) {
-    if (id.startsWith('char:')) return this.insert(id.slice(5));
+    if (id.startsWith('char:')) {
+      this.insert(id.slice(5));
+      this.shifted = false;
+      return;
+    }
     switch (id) {
       case 'run': void this.submit(); break;
-      case 'mode': this.keyset = (this.keyset + 1) % KEYSETS.length; break;
+      case 'shift': this.shifted = !this.shifted; break;
+      case 'symbols': this.symbols = !this.symbols; this.shifted = false; break;
       case 'space': this.insert(' '); break;
       case 'erase': this.draft = this.draft.slice(0, -1); break;
       case 'prev': this.recall(-1); break;
@@ -87,15 +94,21 @@ export class WristTerminal {
     const end = this.output.length - this.scroll;
     const rows: Row[] = [{ text: `> ${this.draft.length > 49 ? '…' : ''}${this.draft.slice(-49)}▏`, style: 'addr' }];
     const lines = this.output.slice(Math.max(0, end - VISIBLE_LINES), end);
-    for (let i = 0; i < VISIBLE_LINES; i++) rows.push({ text: lines[i] ?? '', style: 'body' });
+    for (let i = 0; i < VISIBLE_LINES; i++) rows.push({ text: lines[i] ?? '', style: 'code' });
     const button = (text: string, id: string) => ({ text, hit: `term:${id}` });
     rows.push({ text: '', style: 'keys', keys: [
       button(this.busy ? 'Running…' : 'Run', 'run'), button('Prev cmd', 'prev'), button('Next cmd', 'next'),
       button('Older ▲', 'older'), button('Newer ▼', 'newer'),
     ] });
-    const keys = [...KEYSETS[this.keyset]].map(char => button(char, `char:${char}`));
-    for (let i = 0; i < keys.length; i += 9) rows.push({ text: '', style: 'keys', keys: keys.slice(i, i + 9) });
-    rows.push({ text: '', style: 'keys', keys: [button(['ABC', 'Symbols', 'abc'][this.keyset], 'mode'), button('Space', 'space'), button('⌫', 'erase')] });
+    for (const row of this.symbols ? SYMBOLS : LETTERS) {
+      const chars = this.shifted ? row.toUpperCase() : row;
+      rows.push({ text: '', style: 'keys', keys: [...chars].map(char => button(char, `char:${char}`)) });
+    }
+    rows.push({ text: '', style: 'keys', keys: [
+      button(this.symbols ? 'ABC' : 'Symbols', 'symbols'),
+      ...(!this.symbols ? [button(this.shifted ? 'SHIFT ON' : 'Shift', 'shift')] : []),
+      button('Space', 'space'), button('⌫', 'erase'),
+    ] });
     return rows;
   }
 }

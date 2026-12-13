@@ -89,6 +89,8 @@ export interface WorldEvents {
   caption?: (text: string, sub?: string) => void;
   enterTower?: (tower: Tower, quick?: boolean) => void;
   touchTower?: (tower: Tower) => void;
+  xrStreet?: (tower: Tower) => void;
+  xrCity?: () => void;
   previewTower?: (tower: Tower) => void;
   previewStrings?: (tower: Tower) => Promise<void>;
   roomExit?: (exit: RoomExit, quick?: boolean) => void;
@@ -1332,12 +1334,42 @@ export class World {
     this.lastXrSelect = null;
   }
 
+  private canTapCityFloor(point: THREE.Vector3) {
+    return this.view === 'city' && !!this.city && !this.placeholder && this.rig.mode !== 'walk' &&
+      point.x * point.x + point.z * point.z <= this.city.radius ** 2;
+  }
+
+  xrGroundPoint(ray: THREE.Ray) {
+    if (ray.direction.y >= -0.02 || this.view !== 'city' || this.rig.mode === 'walk') return null;
+    const distance = -ray.origin.y / ray.direction.y;
+    if (distance <= 0) return null;
+    const point = ray.at(distance, new THREE.Vector3());
+    return this.canTapCityFloor(point) ? point : null;
+  }
+
+  private xrWalkAt(point: THREE.Vector3) {
+    let nearest: Tower | null = null;
+    let distance = Infinity;
+    for (const tower of this.city?.towers ?? []) {
+      const d = tower.pos.distanceToSquared(point);
+      if (d >= distance) continue;
+      distance = d;
+      nearest = tower;
+    }
+    if (nearest) this.ev.xrStreet?.(nearest);
+  }
+
   /** XR trigger or pinch. Point twice at a target to open its detail. */
   xrSelect(hand: number, pointing: THREE.Vector3) {
     if (!this.xrRay || this.xrPickOff || this.transitioning || this.placeholder) return this.clearXrSelection();
     if (this.rig.mode === 'walk') {
       this.clearXrSelection();
-      this.xrDoor(this.xrRay)?.use();
+      const door = this.xrDoor(this.xrRay);
+      if (door) door.use();
+      else if (this.view === 'city' && this.city && !this.passage && !this.rig.flying && !this.rig.walkBlocked && this.xrRay.direction.y > 0.25) {
+        this.raycaster.ray.copy(this.xrRay);
+        if (!this.raycaster.intersectObject(this.city.mesh, false).length) this.ev.xrCity?.();
+      }
       return;
     }
     const now = performance.now();
@@ -1349,6 +1381,11 @@ export class World {
       this.clearXrSelection();
       this.ev.dbl?.(last.pick);
       return;
+    }
+    const floor = !pick ? this.xrGroundPoint(this.xrRay) : null;
+    if (floor) {
+      this.clearXrSelection();
+      return this.xrWalkAt(floor);
     }
     this.lastXrSelect = pick ? { pick, t: now, hand, view: this.view } : null;
     if (pick) this.lastXrDirection.copy(pointing);
@@ -1376,7 +1413,9 @@ export class World {
       nearest = { ...hit, key: tower, use: door ? () => this.ev.enterTower?.(tower, true)
         : this.rig.mode !== 'walk' ? () => this.ev.touchTower?.(tower) : undefined };
     }
-    return nearest;
+    if (nearest || point.y > radius || !this.canTapCityFloor(point)) return nearest;
+    const at = point.clone().setY(0);
+    return { key: this.ground, point: at, normal: new THREE.Vector3(0, 1, 0), use: () => this.xrWalkAt(at) };
   }
 
   /** Collision for the WebXR rig (same rules as the drone). */

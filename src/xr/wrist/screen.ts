@@ -6,7 +6,7 @@ import * as THREE from 'three';
  * regions behind so the ray can point at them.
  */
 
-export type RowStyle = 'title' | 'addr' | 'body' | 'dim' | 'group' | 'item' | 'keys';
+export type RowStyle = 'title' | 'addr' | 'body' | 'code' | 'dim' | 'group' | 'item' | 'keys' | 'actions';
 
 export interface Row {
   text: string;
@@ -19,7 +19,7 @@ export interface Row {
   hit?: string;
   /** dimmed right-hand note (e.g. an address) */
   note?: string;
-  keys?: { text: string; hit: string }[];
+  keys?: { text: string; hit?: string; active?: boolean }[];
 }
 
 export interface Frame {
@@ -41,26 +41,32 @@ interface Region {
 }
 
 const W = 640;
-const H = 590;
+const H = 640;
+const RESOLUTION = 3;
+const HEADER = 52;
 const MONO = '"JetBrains Mono", monospace';
 
 export class Screen {
   readonly mesh: THREE.Mesh;
+  readonly width = W;
+  readonly height = H;
   /** height / width */
   readonly aspect = H / W;
   private canvas = document.createElement('canvas');
   private g: CanvasRenderingContext2D;
   private tex: THREE.CanvasTexture;
   private regions: Region[] = [];
+  private readonly uv = new THREE.Vector2();
 
   constructor(private metres: number) {
-    this.canvas.width = W;
-    this.canvas.height = H;
+    this.canvas.width = W * RESOLUTION;
+    this.canvas.height = H * RESOLUTION;
     this.g = this.canvas.getContext('2d')!;
+    this.g.scale(RESOLUTION, RESOLUTION);
     this.tex = new THREE.CanvasTexture(this.canvas);
     this.tex.colorSpace = THREE.SRGBColorSpace;
-    this.tex.anisotropy = 4;
-    const mat = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+    this.tex.anisotropy = 8;
+    const mat = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, fog: false });
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(metres, metres * this.aspect), mat);
     this.mesh.name = 'wristos-screen';
     this.mesh.renderOrder = 1600;
@@ -78,17 +84,15 @@ export class Screen {
     return this.regions.find((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1)?.id ?? null;
   }
 
-  fingertip(point: THREE.Vector3) {
-    const local = this.mesh.worldToLocal(point.clone());
+  localHit(local: THREE.Vector3) {
     const u = local.x / this.metres + 0.5;
     const v = local.y / (this.metres * this.aspect) + 0.5;
-    const hit = u >= 0 && u <= 1 && v >= 0 && v <= 1 ? this.hit(new THREE.Vector2(u, v)) : null;
-    return { depth: local.z, hit };
+    return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? this.hit(this.uv.set(u, v)) : null;
   }
 
   private glass(h: number) {
     const g = this.g;
-    g.fillStyle = 'rgba(10, 4, 26, 0.86)';
+    g.fillStyle = '#0a041a';
     g.fillRect(0, 0, W, h);
     g.strokeStyle = 'rgba(0, 240, 255, 0.45)';
     g.lineWidth = 2;
@@ -115,7 +119,7 @@ export class Screen {
     g.font = font;
     g.fillStyle = color;
     g.shadowColor = glow;
-    g.shadowBlur = glow === 'transparent' ? 0 : 8;
+    g.shadowBlur = glow === 'transparent' ? 0 : 5;
     g.fillText(s, x, y, max);
     g.shadowBlur = 0;
   }
@@ -128,14 +132,27 @@ export class Screen {
     this.glass(H);
     g.textBaseline = 'middle';
 
+    const handle = 'chrome:grab', close = 'chrome:close';
+    g.fillStyle = f.hover === handle ? '#283256' : '#151d37';
+    g.fillRect(14, 8, W - 76, HEADER - 12);
+    g.fillStyle = f.hover === close ? '#843269' : '#382044';
+    g.fillRect(W - 56, 8, 42, HEADER - 12);
+    this.text('WRIST OS', 26, HEADER / 2 + 2, '700 19px Orbitron, sans-serif', '#dff8ff');
+    this.text('Pinch here to move', 216, HEADER / 2 + 2, `500 15px ${MONO}`, '#b6c4df');
+    g.textAlign = 'center';
+    this.text('×', W - 35, HEADER / 2 + 2, `700 28px ${MONO}`, '#fff3fa');
+    g.textAlign = 'left';
+    this.regions.push({ id: handle, x0: 14, y0: 0, x1: W - 62, y1: HEADER });
+    this.regions.push({ id: close, x0: W - 56, y0: 0, x1: W - 14, y1: HEADER });
+
     // Two rows of full-cell hit targets leave room to poke or use a short ray.
-    const rowHeight = 49;
+    const rowHeight = 43;
     const columns = Math.ceil(f.tabs.length / 2);
     const tw = (W - 28) / columns;
-    const barH = rowHeight * 2 + 10;
+    const barH = HEADER + rowHeight * 2 + 10;
     f.tabs.forEach((t, i) => {
       const x0 = 14 + (i % columns) * tw;
-      const y0 = 5 + Math.floor(i / columns) * rowHeight;
+      const y0 = HEADER + 5 + Math.floor(i / columns) * rowHeight;
       const id = `tab:${i}`;
       const on = i === f.tab;
       if (on) {
@@ -163,19 +180,19 @@ export class Screen {
     const footY = H - 30;
     let y = barH + 14;
     for (const r of f.rows) {
-      const h = r.style === 'keys' ? 43 : r.style === 'title' ? 34 : r.style === 'addr' ? 28 : r.style === 'group' ? 26 : r.style === 'item' ? 30 : 25;
+      const h = r.style === 'actions' ? 64 : r.style === 'keys' ? 43 : r.style === 'title' ? 34 : r.style === 'addr' ? 28 : r.style === 'group' ? 26 : r.style === 'item' ? 30 : 25;
       if (y + h > footY - 6) break;
       const cy = y + h / 2;
       if (r.keys?.length) {
         const width = (W - pad * 2) / r.keys.length;
         g.textAlign = 'center';
-        r.keys.forEach(({ text, hit }, i) => {
+        r.keys.forEach(({ text, hit, active }, i) => {
           const x = pad + i * width;
-          const hover = hit === f.hover;
-          g.fillStyle = hover ? 'rgba(255,43,214,0.3)' : 'rgba(0,240,255,0.16)';
+          const hover = !!hit && hit === f.hover;
+          g.fillStyle = active ? '#26748a' : hover ? 'rgba(255,43,214,0.3)' : hit ? 'rgba(0,240,255,0.16)' : '#1c1830';
           g.fillRect(x + 2, y + 2, width - 4, h - 4);
-          this.text(text, x + width / 2, cy, `600 20px ${MONO}`, '#dff8ff', 'transparent', width - 9);
-          this.regions.push({ id: hit, x0: x, y0: y, x1: x + width, y1: y + h });
+          this.text(text, x + width / 2, cy, `600 ${r.style === 'actions' ? 23 : 21}px ${MONO}`, hit ? '#f4faff' : '#8586a7', 'transparent', width - 12);
+          if (hit) this.regions.push({ id: hit, x0: x, y0: y, x1: x + width, y1: y + h });
         });
         g.textAlign = 'left';
       } else if (r.style === 'item') {
@@ -209,7 +226,9 @@ export class Screen {
       } else if (r.style === 'group') {
         this.text(r.text, pad, cy + 2, `700 13px Orbitron, sans-serif`, '#b08aff', 'rgba(138,61,255,0.7)', W - pad * 2);
       } else if (r.style === 'dim') {
-        this.text(r.text, pad, cy, `500 15px ${MONO}`, '#8f7fc4', 'transparent', W - pad * 2);
+        this.text(r.text, pad, cy, `500 16px ${MONO}`, '#b6c4df', 'transparent', W - pad * 2);
+      } else if (r.style === 'code') {
+        this.text(r.text, pad, cy, `500 18px ${MONO}`, '#f4f8ff', 'transparent', W - pad * 2);
       } else {
         this.text(r.text, pad, cy, `500 18px ${MONO}`, '#dff8ff', 'rgba(0,240,255,0.35)', W - pad * 2);
       }
@@ -231,18 +250,6 @@ export class Screen {
       this.regions.push({ id: 'page:-1', x0: W - 133, y0: footY - 5, x1: W - 72, y1: H });
       this.regions.push({ id: 'page:1', x0: W - 72, y0: footY - 5, x1: W - 10, y1: H });
     }
-    this.tex.needsUpdate = true;
-  }
-
-  /** Dimmed: a single status strip along the top (the rest stays clear). */
-  drawMini(line: string) {
-    const g = this.g;
-    this.regions = [];
-    g.clearRect(0, 0, W, H);
-    this.glass(52);
-    g.textBaseline = 'middle';
-    this.text('WRIST OS', 22, 27, `800 14px Orbitron, sans-serif`, '#ff2bd6', 'rgba(255,43,214,0.8)');
-    this.text(line, 128, 27, `500 17px ${MONO}`, '#dff8ff', 'rgba(0,240,255,0.35)', W - 150);
     this.tex.needsUpdate = true;
   }
 

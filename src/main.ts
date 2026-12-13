@@ -31,7 +31,7 @@ import { audio } from './audio/audio';
 import { Model } from './model';
 import { NavHistory, type NavEntry } from './nav';
 import { XRMode } from './xr/xr';
-import { historyLabel } from './xr/wrist/tabs';
+import { historyLabel, type WristView } from './xr/wrist/tabs';
 import { hex, type FunctionsMsg, type InfoMsg } from './types';
 import { LiveWorld } from './live/client';
 import { LiveSource } from './live/source';
@@ -157,26 +157,27 @@ class App {
       forward: () => this.forward(),
       street: () => this.requestView('street'),
       city: () => this.requestView('city'),
+      changeView: (view) => this.changeWristView(view),
     });
     window.addEventListener('keydown', event => {
-      if (!event.isTrusted || !this.ready || !this.world.engine.presenting || !this.xr.os.inTerminalTab || !this.xr.terminal.key(event)) return;
+      if (!event.isTrusted || !this.ready || !this.world.engine.presenting || !this.xr.os.visible || !this.xr.os.inTerminalTab || !this.xr.terminal.key(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, true);
     window.addEventListener('paste', event => {
-      if (!this.ready || !this.world.engine.presenting || !this.xr.os.inTerminalTab) return;
+      if (!this.ready || !this.world.engine.presenting || !this.xr.os.visible || !this.xr.os.inTerminalTab) return;
       const text = event.clipboardData?.getData('text/plain');
       if (text) { this.xr.terminal.insert(text); event.preventDefault(); }
     });
     if (this.liveSource) {
       window.addEventListener('keydown', event => {
-        if (this.world.engine.presenting && this.xr.os.inSourceTab && this.liveSource?.key(event)) {
+        if (this.world.engine.presenting && this.xr.os.visible && this.xr.os.inSourceTab && this.liveSource?.key(event)) {
           event.preventDefault();
           event.stopImmediatePropagation();
         }
       }, true);
       window.addEventListener('paste', event => {
-        if (!this.world.engine.presenting || !this.xr.os.inSourceTab || !this.liveSource?.editing) return;
+        if (!this.world.engine.presenting || !this.xr.os.visible || !this.xr.os.inSourceTab || !this.liveSource?.editing) return;
         const text = event.clipboardData?.getData('text/plain');
         if (text) { this.liveSource.insert(text); event.preventDefault(); }
       });
@@ -298,6 +299,12 @@ class App {
       caption: (a, b) => this.hud.caption(a, b),
       enterTower: (tower, quick) => this.enterTower(tower, quick),
       touchTower: tower => { if (this.ready && !this.busy) this.select(tower.fnIndex, { fly: false, inspect: false }); },
+      xrStreet: tower => {
+        if (!this.ready || this.busy) return;
+        this.select(tower.fnIndex, { fly: false, inspect: false, push: false });
+        this.requestView('street');
+      },
+      xrCity: () => this.requestView('city'),
       previewTower: (tower) => this.previewTower(tower),
       previewStrings: (tower) => this.previewStrings(tower),
       roomExit: (exit, quick) => this.takeRoomExit(exit, quick),
@@ -681,6 +688,19 @@ class App {
       if (view === 'core') return this.doOpenCore(fi, addr);
       return this.doOpenGraph(fi, true, addr);
     });
+  }
+
+  private changeWristView(view: WristView) {
+    if (view === 'core' && this.model?.fns[this.navigationTarget().fi]?.imp) {
+      const tower = this.world.city?.towers[0];
+      if (tower && !this.busy) void this.exclusive(() => this.doOpenCore(tower.fnIndex));
+      return;
+    }
+    if (view !== 'room') return this.requestView(view);
+    if (!this.ready || this.busy || this.world.room) return;
+    const { fi, addr } = this.navigationTarget();
+    const target = fi >= 0 && !this.model?.fns[fi]?.imp ? fi : this.world.city?.towers[0]?.fnIndex ?? -1;
+    if (target >= 0) void this.exclusive(() => this.openRoom(target, target === fi ? addr : undefined, 'warp'));
   }
 
   private walkHint(tower: Tower | null, aimed?: RoomExit) {

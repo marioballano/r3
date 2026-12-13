@@ -6,6 +6,8 @@ import type { Row } from './screen';
 import type { WristDevelopment } from './development';
 import { terminal, type WristTerminal } from './terminal';
 
+export type WristView = 'city' | 'street' | 'constellation' | 'core' | 'room' | 'map' | 'previous';
+
 /** What WristOS can ask the app to do. */
 export interface WristApp {
   /** open a function in the current view (city: select + fly; core: open its core; …), optionally at a call site */
@@ -18,6 +20,7 @@ export interface WristApp {
   forward(): void;
   street(): void;
   city(): void;
+  changeView(view: WristView): void;
 }
 
 /** The app's state as WristOS sees it, refreshed a few times a second. */
@@ -28,6 +31,7 @@ export interface WristCtx {
   motion?: string;
   walking: boolean;
   inside: boolean;
+  roomMap: boolean;
   room: { fi: number; floor: number; entry: boolean; addr: number; zeroGravity: boolean } | null;
   model: Model | null;
   ready: boolean;
@@ -45,6 +49,9 @@ export interface Item {
   text: string;
   note?: string;
   act(): void;
+  active?: boolean;
+  disabled?: boolean;
+  dismiss?: boolean;
 }
 export type Entry = Item | { group: string };
 export const isItem = (e: Entry): e is Item => 'act' in e;
@@ -52,6 +59,7 @@ export const isItem = (e: Entry): e is Item => 'act' in e;
 export interface TabView {
   head: Row[];
   items: Entry[];
+  grid?: boolean;
 }
 
 export interface Tab {
@@ -91,6 +99,30 @@ const status: Tab = {
         : { text: c.inside ? 'Return to street' : 'Walk the streets', act: () => c.app.street() },
     ] : [];
     return { head, items };
+  },
+};
+
+const views: Tab = {
+  name: 'VIEWS',
+  view(c) {
+    const here: WristView = c.roomMap ? 'map' : c.inside ? 'room' : c.walking ? 'street'
+      : c.view === 'function' ? 'core' : c.view === 'constellation' ? 'constellation' : 'city';
+    const tile = (key: WristView, text: string, enabled = c.ready): Item => ({
+      text, active: key === here, disabled: !enabled, dismiss: key !== here || key === 'map',
+      act: () => c.app.changeView(key),
+    });
+    const hasFunctions = c.ready && c.model?.fns.some(f => !f.imp);
+    return {
+      head: [{ text: c.motion ?? (c.ready ? 'Choose a view' : 'Open a binary first'), style: 'body' }],
+      grid: true,
+      items: [
+        tile('city', 'City overview'), tile('street', 'Street walk', !!hasFunctions),
+        tile('constellation', 'Call graph', !!hasFunctions), tile('core', 'Basic block graph', !!hasFunctions),
+        tile('room', 'Visit block room', !!hasFunctions), tile('map', c.roomMap ? 'Return to room' : 'Room map', c.ready && !!c.room),
+        tile('previous', 'Previous view'),
+        { text: 'Forward', dismiss: true, disabled: !c.ready, act: () => c.app.forward() },
+      ],
+    };
   },
 };
 
@@ -219,14 +251,14 @@ const help: Tab = {
         { text: c.walking ? 'Touch a door or point and pinch to use it' : 'Hold both hands open, then lower them for street', style: 'dim' },
         { text: 'CONTROLLERS', style: 'group' },
         ...lines.filter(Boolean).map((text): Row => ({ text, style: 'dim' })),
-        { text: 'KEYPAD (poke it, or point + trigger)', style: 'group' },
-        { text: '◀ ▶ tabs   ▲ ▼ move   A / ENTER open', style: 'dim' },
-        { text: '1-9 open item   0 next page   B status', style: 'dim' },
-        { text: '« » history   PROG keep the screen on', style: 'dim' },
+        { text: 'WRIST OS', style: 'group' },
+        { text: 'Tap the screen or point and pinch', style: 'dim' },
+        { text: 'Pinch the title bar to move the panel', style: 'dim' },
+        { text: 'Tap your left forearm to open or close WristOS', style: 'dim' },
       ],
       items: [],
     };
   },
 };
 
-export const TABS: Tab[] = [status, selection, nav, help, terminal, clippy];
+export const TABS: Tab[] = [views, status, selection, nav, help, terminal, clippy];

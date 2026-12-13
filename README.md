@@ -250,6 +250,8 @@ face buttons.
 | Sweep both hands together to either side | Swim sideways in the opposite direction. |
 | Sweep one hand back while the other reaches forward | Turn toward the hand you pull back. |
 | Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
+| Touch the city floor, or point at it and pinch | Descend to street level near the spot you picked. |
+| Point at open sky from the street and pinch | Return to the city overview. |
 | Touch a building, wall or Clippy | Get a visual and audio response. Touch Clippy to talk or send the question. |
 
 Keep both hands closed through the stroke. Open either hand to reset for the next stroke without
@@ -263,30 +265,23 @@ stop. On foot, the gesture follows walk collisions and corridors retain their wa
 
 ### WristOS
 
-The left glove's keypad runs **WristOS**, a little wrist computer. Glance at your left wrist like a watch
-(forearm rolled palm-down across the body) and its screen lights up beside the forearm. Otherwise it dims
-to a one-line status. The tabs are:
+Touch your left forearm with your right hand to open **WristOS** in front of you. Lift away and touch it
+again to hide the panel. Pinch the title bar with either hand to move it, and release to leave it in place.
+With controllers, hold the left grip and click the left stick to open or close it.
 
+- **VIEWS**: switch among City, Street walk, Call graph, Basic block graph, block rooms, and the room map.
 - **STATUS**: view, file, selection, seek, scale and street navigation.
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.
-- **HELP**: these controls and the keypad's.
+- **HELP**: headset gestures and controls.
 - **TERM**: run radare2 commands, recall previous commands and page through output. Tap the on-screen keys or
   use a paired keyboard. Enter runs a command, Up and Down recall commands, and Page Up and Page Down scroll.
 - **CLIPPY** (experimental): summon or dismiss r2clippy, talk to him, turn **Voice** on or off, start a new
   conversation and reopen earlier replies.
 
-Tap tabs and keys with your right index fingertip, or aim a laser at the display and pinch or pull the
-trigger. The physical keypad also works with a fingertip:
-
-| Keypad | Action |
-|---|---|
-| ◀ ▶ | previous / next tab (the LEDs under the number pad show which) |
-| ▲ ▼ · A / ENTER | move through a list · open the highlighted item |
-| 1–9 · 0 | open item n on the page · next page |
-| B | back to STATUS |
-| « » | back / forward through your navigation history |
-| PROG | keep the screen on even when you're not looking at it |
+Tap tabs, buttons, and the QWERTY keyboard with either index finger. You can also aim a laser at the screen
+and pinch or pull the trigger. **Shift** enters capital letters, **Symbols** opens punctuation, and **Run**
+executes the command in the current radare2 session.
 
 ### r2clippy in the headset (experimental)
 

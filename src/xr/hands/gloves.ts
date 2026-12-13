@@ -441,6 +441,16 @@ export class Gloves {
     return true;
   }
 
+  /** Bounds of the visible sleeve in world space, from the wrist toward the elbow. */
+  forearmSegment(grip: THREE.Object3D, start: THREE.Vector3, end: THREE.Vector3) {
+    const root = this.root(grip);
+    const arm = root?.getObjectByName(FOREARM);
+    if (!grip.visible || !root?.visible || !arm || !this.jointWorld(grip, 'wrist', start)) return false;
+    arm.updateWorldMatrix(true, false);
+    end.set(0, 0, 0.19).applyMatrix4(arm.matrixWorld);
+    return true;
+  }
+
   /** World position of the laser lens on the index knuckle, if a glove is shown. */
   emitter(grip: THREE.Object3D, out: THREE.Vector3): boolean {
     const e = this.marker(grip, 'laser-emitter');

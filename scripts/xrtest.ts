@@ -84,8 +84,8 @@ const G = () =>
     const sc = window.__r3.world.engine.scene, rig = sc.getObjectByName('xr-rig');
     const L = sc.getObjectByName('glove-left'), R = sc.getObjectByName('glove-right');
     const meshes = ['glove-left-mesh', 'glove-right-mesh'].filter((n) => sc.getObjectByName(n)?.isSkinnedMesh).length;
-    const screen = L?.getObjectByName('wrist-screen');
-    const wrist = !!screen && screen.children.some((c) => c.isMesh && c.renderOrder === 1600);
+    const screen = sc.getObjectByName('wristos-screen');
+    const wrist = !!L && screen?.parent === rig;
     const P = (o) => o.getWorldPosition(new (rig.position.constructor)());
     const lens = R && P(R.getObjectByName('laser-emitter'));
     const laser = lens ? Math.min(...[0, 1].map((i) => P(rig.getObjectByName('xr-laser-' + i)).distanceTo(lens))) : 1;
@@ -94,7 +94,7 @@ const G = () =>
   })()`);
 let g = await G();
 check(g.meshes === 2, 'two skinned gloves', g.meshes);
-check(g.wrist, 'wrist display projected from the left keypad');
+check(g.wrist, 'WristOS display is mounted in the XR rig');
 check(g.laser < 0.01, 'the laser starts at the right knuckle lens', g.laser);
 await ev(`(() => { __xr.state.ctl = [0.11, -0.13, -0.3]; __xr.state.pitch = -0.35; __xr.state.ctlPitch = 0.5; })()`);
 await frames(6);
@@ -145,49 +145,38 @@ await aim(`(() => { const t = w.city.towerOfFn(${fiHit}); return t.pos.clone().s
 await wait(600);
 await shot('03-vr-focus');
 
-step('WristOS: glance, poke, keys, ray');
-const watch = () =>
-  ev(`(() => {
-    const sc = window.__r3.world.engine.scene, V = sc.position.constructor, M = sc.matrix.constructor;
-    const Y = new V(-0.75, -0.1, 0.65).normalize();
-    const X = new V(-0.3, -0.75, -0.55); X.addScaledVector(Y, -X.dot(Y)).normalize();
-    const m = new M().makeBasis(X, Y, new V().crossVectors(X, Y)).setPosition(-0.02, 1.36, -0.26);
-    __xr.state.override = { left: Array.from(m.elements) };
-    __xr.state.pitch = -0.7;
-  })()`);
+step('WristOS: forearm toggle, floating panel and fingertip tabs');
 const OS = `window.__r3.xr.os`;
-await ev(`${OS}.pinned = false`);
+const moveTip = (target: string) => ev(`(() => {
+  const { xr, world } = window.__r3;
+  const rig = xr.rig, sc = world.engine.scene, V = rig.position.constructor;
+  const R = sc.getObjectByName('glove-right'), L = sc.getObjectByName('glove-left');
+  const os = xr.os, screen = os.screen, scr = screen.mesh;
+  const at = (${target});
+  const tip = R.getObjectByName('index-finger-tip').getWorldPosition(new V());
+  const m = R.parent.matrix.clone();
+  const delta = rig.worldToLocal(at).sub(rig.worldToLocal(tip));
+  m.setPosition(new V().setFromMatrixPosition(m).add(delta));
+  __xr.state.override = { right: Array.from(m.elements) };
+})()`);
+check(!(await ev<boolean>(`${OS}.visible`)), 'panel starts hidden');
+const arm = `L.getObjectByName('forearm').localToWorld(new V(0, 0, 0.095))`;
+await moveTip(arm);
 await frames(4);
-check((await ev<number>(`${OS}.bright`)) < 0.5, 'screen dimmed while not looking at the wrist', await ev<number>(`${OS}.bright`));
-await watch();
-await frames(10);
-check((await ev<number>(`${OS}.bright`)) > 0.8, 'screen lights up when glancing at the wrist');
-check(await ev<boolean>(`!!window.__r3.world.engine.scene.getObjectByName('wristos-keys')`), 'glowing key labels on the keypad');
-await shot('02b-wristos-status');
-// poke the ▶ key with the right index fingertip: move the right controller so the tip hovers above it, then press
-const pokeAt = (keyId: string, lift: number) =>
-  ev(`(() => {
-    const sc = window.__r3.world.engine.scene, rig = sc.getObjectByName('xr-rig'), V = sc.position.constructor;
-    const L = sc.getObjectByName('glove-left'), R = sc.getObjectByName('glove-right');
-    const [x, z, , , top] = L.userData.keys['${keyId}'];
-    const wrist = L.getObjectByName('wrist');
-    wrist.updateWorldMatrix(true, false);
-    const key = wrist.localToWorld(new V(x, top + ${lift}, z));
-    const tip = R.getObjectByName('index-finger-tip').getWorldPosition(new V());
-    const grip = R.parent;
-    const m = grip.matrix.clone();
-    const d = rig.worldToLocal(key.clone()).sub(rig.worldToLocal(tip.clone()));
-    m.setPosition(new V().setFromMatrixPosition(m).add(d));
-    __xr.state.override.right = Array.from(m.elements);
-  })()`);
-const tab0 = await ev<number>(`${OS}.tab`);
-await pokeAt('right', 0.02);
-await frames(4);
-await pokeAt('right', 0.003);
-await frames(4);
-check((await ev<number>(`${OS}.tab`)) === tab0 + 1, 'poking ▶ with the fingertip switches to SELECT', await ev<number>(`${OS}.tab`));
-await pokeAt('right', 0.03);
+check(await ev<boolean>(`${OS}.visible`), 'touch opens a centered panel and holding contact keeps it open');
+check(await ev<boolean>(`${OS}.screen.canvas.width >= 1920`), 'panel uses a high-resolution texture');
+await shot('02b-wristos-views');
+const selectTab = await ev<number>(`${OS}.tabIndex('SELECT')`);
+const tapTab = (tab: number, depth: number) => moveTip(`(() => {
+  const r = screen.regions.find(r => r.id === 'tab:${tab}');
+  return scr.localToWorld(new V(((r.x0 + r.x1) / (2 * screen.width) - 0.5) * scr.geometry.parameters.width,
+    (0.5 - (r.y0 + r.y1) / (2 * screen.height)) * scr.geometry.parameters.height, ${depth}));
+})()`);
+await tapTab(selectTab, 0.04);
 await frames(3);
+await tapTab(selectTab, 0.004);
+await frames(4);
+check((await ev<number>(`${OS}.tab`)) === selectTab, 'tapping the floating SELECT tab opens it');
 await shot('02c-wristos-select');
 // 1 opens the first caller / callee of the selection, « goes back
 const sel0 = await ev<number>(`window.__r3.sel`);
@@ -206,9 +195,9 @@ await ev(`(() => {
   const scr = sc.getObjectByName('wristos-screen');
   scr.updateWorldMatrix(true, false);
   const w = scr.geometry.parameters.width, h = scr.geometry.parameters.height;
-  const { regions, canvas } = ${OS}.screen;
-  const { x0, x1, y0, y1 } = regions.find(r => r.id === 'tab:2');
-  const u = (x0 + x1) / (2 * canvas.width), v = 1 - (y0 + y1) / (2 * canvas.height);
+  const { regions, width, height } = ${OS}.screen;
+  const { x0, x1, y0, y1 } = regions.find(r => r.id === 'tab:' + ${OS}.tabIndex('NAV'));
+  const u = (x0 + x1) / (2 * width), v = 1 - (y0 + y1) / (2 * height);
   const target = rig.worldToLocal(scr.localToWorld(new V((u - 0.5) * w, (v - 0.5) * h, 0)));
   const n = new V(0, 0, 1).transformDirection(scr.matrixWorld);
   const from = target.clone().addScaledVector(n, 0.3).add(new V(0.12, -0.05, 0));
@@ -220,8 +209,10 @@ check(await ev<boolean>(`${OS}.hovering`), 'the right ray points at a screen tab
 await shot('02d-wristos-ray');
 await ev(`__xr.select('right')`);
 await frames(4);
-check((await ev<number>(`${OS}.tab`)) === 2, 'trigger on the NAV tab opens it', await ev<number>(`${OS}.tab`));
-await ev(`${OS}.press('b')`);
+check(await ev<boolean>(`${OS}.tab === ${OS}.tabIndex('NAV')`), 'trigger on the NAV tab opens it');
+await moveTip(arm);
+await frames(4);
+check(!(await ev<boolean>(`${OS}.visible`)), 'touching the forearm again closes the panel');
 await ev(`(() => { __xr.state.override = null; __xr.state.pitch = 0; })()`);
 await frames(4);
 

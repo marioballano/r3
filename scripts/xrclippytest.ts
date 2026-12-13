@@ -132,7 +132,7 @@ try {
   check(!(await ev<boolean>(`!!window.__r3.world.engine.scene.getObjectByName('r2clippy-xr')?.visible`)), 'no Clippy until summoned');
 
   step('CLIPPY wrist tab');
-  await ev(`(() => { ${OS}.pinned = true; ${OS}.tab = ${CLIPPY_TAB}; })()`);
+  await ev(`(() => { const xr = window.__r3.xr; ${OS}.setTab(${CLIPPY_TAB}); ${OS}.show(xr.headLocal, xr.headLocalQ); })()`);
   await ev(`${OS}.press('down')`); // any key redraws now
   await frames(4);
   let text = await wrist();
@@ -149,7 +149,7 @@ try {
   await frames(4);
   text = await wrist();
   check(text.includes('Dismiss Clippy') && text.includes('Talk'), 'the tab now offers to dismiss and talk');
-  await ev(`${OS}.pinned = false`);
+  await ev(`${OS}.hide()`);
   await shot('01-summoned');
 
   step('point at Clippy');
@@ -191,7 +191,7 @@ try {
   }
 
   step('reply history on the wrist');
-  await ev(`(() => { ${OS}.pinned = true; ${OS}.tab = ${CLIPPY_TAB}; })()`);
+  await ev(`(() => { const xr = window.__r3.xr; ${OS}.setTab(${CLIPPY_TAB}); ${OS}.show(xr.headLocal, xr.headLocalQ); })()`);
   await ev(`${OS}.press('down')`);
   await frames(4);
   text = await wrist();
