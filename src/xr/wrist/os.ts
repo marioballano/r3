@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { audio } from '../../audio/audio';
+import { FINGERTIPS } from '../hands/grasp';
 import { KeyLabels, readKeys } from './keypad';
 import { Screen, type Frame, type PanelSurface, type Row } from './screen';
 import { TerminalKeyboard } from './terminalKeyboard';
@@ -11,7 +12,9 @@ const PANEL_W = 0.5;
 const PANEL_DISTANCE = 0.55;
 const PAGE = 9;
 const LIVE_TABS = [...TABS, development];
-const newContact = () => ({ armed: false, tracking: false, last: new THREE.Vector3(), hover: null as string | null });
+const newContact = () => ({
+  armed: false, tracking: false, last: new THREE.Vector3(), hover: null as string | null, down: null as string | null,
+});
 type Contact = ReturnType<typeof newContact>;
 
 export interface WristFx {
@@ -41,7 +44,7 @@ export class WristOS {
   private readonly raycaster = new THREE.Raycaster();
   private hover: string | null = null;
   private readonly taps = Array.from({ length: 2 }, () => ({
-    screen: newContact(), keyboard: newContact(), activatedAt: -Infinity, activatedRegion: null as string | null,
+    screen: newContact(), keyboard: FINGERTIPS.map(newContact), activatedAt: -Infinity, activatedRegion: null as string | null,
   }));
   /** where the ray meets the screen (world), if it does */
   rayPoint: THREE.Vector3 | null = null;
@@ -66,6 +69,7 @@ export class WristOS {
   }
 
   get visible() { return this.screen.mesh.visible; }
+  get keyboardVisible() { return this.visible && this.inTerminalTab && this.keyboard.mesh.visible; }
 
   toggle(head: THREE.Vector3, facing: THREE.Quaternion) {
     if (this.visible) return this.hide();
@@ -97,10 +101,13 @@ export class WristOS {
   }
 
   private resetTouches() {
-    for (const tap of this.taps) {
-      this.clearContact(tap.screen);
-      this.clearContact(tap.keyboard);
-    }
+    for (let i = 0; i < this.taps.length; i++) this.clearHand(i);
+  }
+
+  clearHand(hand: number) {
+    const tap = this.taps[hand];
+    this.clearContact(tap.screen);
+    for (const key of tap.keyboard) this.clearContact(key);
   }
 
   tryGrab(hand: number, wrist: THREE.Vector3, pinch: THREE.Vector3 | null, targetedTitle = false) {
@@ -198,8 +205,9 @@ export class WristOS {
       k++;
     }
     const keyboardVisible = this.inTerminalTab && c.ready;
+    if (this.keyboard.mesh.visible && !keyboardVisible) this.resetTouches();
     this.keyboard.mesh.visible = keyboardVisible;
-    const footer = keyboardVisible ? 'Return runs · Output ▲/▼ scrolls' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
+    const footer = keyboardVisible ? 'Tap with any finger · Pull back to aim · Return runs' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
     const hovered = this.grabbedBy !== null ? 'chrome:grab' : this.taps[1].screen.hover ?? this.taps[0].screen.hover ?? this.hover;
     const hover = hovered?.startsWith('term:') ? null : hovered;
     const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover };
@@ -209,8 +217,12 @@ export class WristOS {
       this.screen.draw(frame);
     }
     if (keyboardVisible) {
-      const aim = this.hover?.startsWith('term:') ? this.hover : null;
-      this.keyboard.draw(c.terminal.keyboardState, this.taps[1].keyboard.hover ?? this.taps[0].keyboard.hover ?? aim);
+      const hoveredKeys = new Set<string>();
+      for (const tap of this.taps) {
+        for (const key of tap.keyboard) if (key.hover) hoveredKeys.add(key.hover);
+      }
+      if (!hoveredKeys.size && this.hover?.startsWith('term:')) hoveredKeys.add(this.hover);
+      this.keyboard.draw(c.terminal.keyboardState, hoveredKeys);
     }
     this.dirty = false;
   }
@@ -264,7 +276,7 @@ export class WristOS {
     this.rayPoint = null;
     if (r && this.visible && this.grabbedBy === null) {
       this.raycaster.ray.copy(r);
-      const hits = this.keyboard.mesh.visible && this.inTerminalTab
+      const hits = this.keyboardVisible
         ? this.raycaster.intersectObjects(this.terminalSurfaces, false)
         : this.raycaster.intersectObject(this.screen.mesh, false);
       const hit = hits[0];
@@ -295,7 +307,18 @@ export class WristOS {
       const p = panel.mesh.worldToLocal(this.tapLocal.copy(point));
       return p.z >= -0.025 && p.z <= 0.085 && panel.localHit(p) !== null;
     };
-    return near(this.screen) || (this.keyboard.mesh.visible && this.inTerminalTab && near(this.keyboard));
+    return near(this.screen) || (this.keyboardVisible && near(this.keyboard));
+  }
+
+  /** Include the spaces between keys and some travel past the surface. Withdraw farther to resume aiming. */
+  nearKeyboard(point: THREE.Vector3, typing: boolean) {
+    if (!this.keyboardVisible) return false;
+    const mesh = this.keyboard.mesh;
+    const p = mesh.worldToLocal(this.tapLocal.copy(point));
+    const margin = typing ? 0.06 : 0.025;
+    const { width, height } = mesh.geometry.parameters;
+    return Math.abs(p.x) <= width / 2 + margin && Math.abs(p.y) <= height / 2 + margin &&
+      p.z >= -0.065 - margin && p.z <= 0.085 + margin;
   }
 
   click(hand: number, target = this.hover): boolean {
@@ -304,22 +327,24 @@ export class WristOS {
     return true;
   }
 
-  touch(point: THREE.Vector3 | null, hand: number): TouchSurface | null {
+  touch(point: THREE.Vector3 | null, hand: number, finger = 0): TouchSurface | null {
     const tap = this.taps[hand];
+    const key = tap.keyboard[finger];
     if (!point || !this.visible || this.grabbedBy !== null) {
-      this.clearContact(tap.screen);
-      this.clearContact(tap.keyboard);
+      if (finger === 0) this.clearContact(tap.screen);
+      this.clearContact(key);
       return null;
     }
-    const screen = this.poke(this.screen, tap.screen, point, hand);
-    const keys = this.keyboard.mesh.visible && this.inTerminalTab ? this.poke(this.keyboard, tap.keyboard, point, hand) : null;
+    // Keep navigation index-only so fingers resting behind the pointer cannot switch tabs.
+    const screen = finger === 0 ? this.poke(this.screen, tap.screen, point, hand) : null;
+    const keys = this.keyboardVisible ? this.poke(this.keyboard, key, point, hand) : null;
     return screen && keys ? (screen.point.distanceToSquared(point) <= keys.point.distanceToSquared(point) ? screen : keys) : screen ?? keys;
   }
 
   private clearContact(contact: Contact) {
     contact.armed = contact.tracking = false;
     if (contact.hover) this.dirty = true;
-    contact.hover = null;
+    contact.hover = contact.down = null;
   }
 
   private poke(panel: PanelSurface, tap: Contact, point: THREE.Vector3, hand: number): TouchSurface | null {
@@ -328,30 +353,39 @@ export class WristOS {
     const prior = tap.last;
     const keyboard = panel === this.keyboard;
     const pressDepth = keyboard ? 0.006 : 0.02;
-    const releaseDepth = keyboard ? 0.016 : 0.036;
+    const releaseDepth = keyboard ? 0.013 : 0.036;
     const motionIsContinuous = tap.tracking && prior.distanceToSquared(local) < 0.15 ** 2;
     const descent = prior.z - local.z;
     let hit: string | null = null;
-    if (tap.armed && motionIsContinuous && local.z <= pressDepth && descent > 0) {
-      if (prior.z > pressDepth) {
-        hit = panel.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - pressDepth) / descent));
-      }
-      // An angled tap can land just beyond a key edge within the same shallow downstroke.
-      if (!hit && keyboard && local.z >= -0.014 && descent >= 0.002) {
-        hit = panel.localHit(this.tapPoint.copy(local));
+    if (tap.armed && motionIsContinuous && descent > 0) {
+      // Sweep through the plane even if a short stroke started inside the fingertip pad.
+      const crossed = (depth: number) => prior.z > depth && local.z <= depth
+        ? panel.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - depth) / descent)) : null;
+      hit = (keyboard && crossed(0)) || crossed(pressDepth);
+    }
+    if (!motionIsContinuous || local.z >= releaseDepth) {
+      tap.down = null;
+      tap.armed = keyboard ? local.z > 0 : local.z >= releaseDepth;
+    } else if (hit || local.z <= (keyboard ? 0 : pressDepth)) {
+      tap.armed = false;
+      if (keyboard && hit) {
+        // Two adjacent fingertips can land on the same wide key together.
+        const held = this.taps.some(t => t.keyboard.some(k => k.down === hit));
+        tap.down = hit;
+        if (held) hit = null;
       }
     }
-    const hover = local.z >= -0.025 && local.z <= 0.085 ? panel.localHit(local) : null;
+    // Sliding off a held key frees it for another finger, without arming a sideways press.
+    if (tap.down && !hit && (local.z < -0.04 || panel.localHit(local) !== tap.down)) tap.down = null;
+    const near = keyboard ? tap.armed && local.z <= 0.045 : local.z >= -0.025 && local.z <= 0.085;
+    const hover = tap.down ?? (near ? panel.localHit(local) : null);
     if (hover !== tap.hover) this.dirty = true;
     tap.hover = hover;
-    if (hit || (!motionIsContinuous && tap.tracking)) tap.armed = false;
-    if (local.z >= releaseDepth || (keyboard && !tap.tracking && local.z > pressDepth)) tap.armed = true;
-    else if (keyboard ? local.z < -0.014 : local.z <= pressDepth) tap.armed = false;
     prior.copy(local);
     tap.tracking = true;
     if (!hit || hit === 'chrome:grab') return null;
     const normal = new THREE.Vector3(0, 0, 1).transformDirection(m.matrixWorld);
-    return { key: panel, point: m.localToWorld(this.tapPoint.clone().setZ(0)), normal, use: () => {
+    return { key: tap, point: m.localToWorld(this.tapPoint.clone().setZ(0)), normal, use: () => {
       this.taps[hand].activatedAt = performance.now();
       this.taps[hand].activatedRegion = hit;
       this.activateRegion(hit);
@@ -363,7 +397,7 @@ export class WristOS {
     if (h === 'chrome:grab' || !h) return;
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
-    else if (h.startsWith('term:') && this.inTerminalTab && this.keyboard.mesh.visible) {
+    else if (h.startsWith('term:') && this.keyboardVisible) {
       this.keyboard.flash(h);
       this.ctx().terminal.press(h.slice(5));
     }

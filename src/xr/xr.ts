@@ -14,7 +14,7 @@ import { Swim } from './hands/swim';
 import { Crawl } from './hands/crawl';
 import { ThumbPad, Thumbstick } from './hands/thumbstick';
 import { HandTeleport } from './hands/teleport';
-import { indexPinch, openWrist, swimGrip } from './hands/grasp';
+import { FINGERTIPS, indexPinch, openWrist, swimGrip } from './hands/grasp';
 import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
 import type { ClippyVR } from '../ui/clippy';
@@ -115,7 +115,6 @@ const TIP = new THREE.Vector3();
 const KNUCKLE = new THREE.Vector3();
 const GRAB_POINT = new THREE.Vector3();
 const ARM_TOUCH_JOINTS = ['index-finger-tip', 'middle-finger-tip', 'wrist'] as const;
-const FINGERTIPS = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip', 'thumb-tip'] as const;
 const yawOf = (q: THREE.Quaternion) => {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
   return Math.atan2(-f.x, -f.z);
@@ -182,6 +181,7 @@ export class XRMode {
   private readonly swimHeading = new THREE.Vector3();
   private readonly swimOffset = new THREE.Vector3();
   private readonly wristRay = new THREE.Ray();
+  private typing = false;
   private scenePinch: ScenePinch | null = null;
   private readonly leftPinch = new THREE.Vector3();
   private readonly rightPinch = new THREE.Vector3();
@@ -282,6 +282,7 @@ export class XRMode {
         if (hand.source?.handedness === 'right') this.cancelThumbstick();
         this.clippy.releaseGrab(i);
         this.os.releaseGrab(i);
+        this.os.clearHand(i);
         hand.source = null;
         hand.laser.visible = false;
         hand.dot.visible = false;
@@ -305,7 +306,8 @@ export class XRMode {
       ctl.addEventListener('selectstart', () => {
         if (!hand.source?.hand) return;
         hand.wristTarget = null;
-        hand.consumed = this.gestureBusy || (this.canUseThumb(hand) && this.thumbstick.matches(hand.tracked))
+        hand.consumed = this.gestureBusy || this.typing || this.handsAtKeyboard()
+          || (this.canUseThumb(hand) && this.thumbstick.matches(hand.tracked))
           || (!this.os.visible && swimGrip(hand.tracked));
         if (hand.consumed) return;
         hand.selectDown = true;
@@ -424,6 +426,7 @@ export class XRMode {
     this.tip.mesh.visible = false;
     this.clippy.hide();
     this.os.hide();
+    this.typing = false;
     this.os.setKeypad(null);
     this.armContact = false;
     this.vel.set(0, 0, 0);
@@ -636,7 +639,6 @@ export class XRMode {
     this.thumbPad.update(this.thumbstick);
     if (right && (this.teleportAiming || this.thumbstick.contact)) this.updateTeleportPreview(right, dt);
     else this.teleport.hide();
-    this.os.update();
     // the virtual camera follows the head, except while a flight is driving it
     const cam = this.engine.camera;
     const eye = this.headWorld();
@@ -670,7 +672,6 @@ export class XRMode {
         if (!this.world.rig.flying) this.streetScale = null;
       }
       this.rig.updateMatrixWorld(true);
-      this.os.update();
       if (!this.world.rig.flying) this.follow = false;
     }
     const moving = this.vel.length() > 0.5 * (this.world.rig.mode === 'walk' ? WALK : SPEED[this.scaleMode] * this.S);
@@ -682,6 +683,8 @@ export class XRMode {
     const toggled = this.touchForearm(touchEnabled);
     this.clippy.update(dt, this.engine.time, this.headLocal, this.headLocalQ, this.headWorld(), this.app.clippy());
     this.touchHands(dt, touchEnabled && !toggled);
+    // Draw the new prompt, highlights and flashes in the frame that registered the touch.
+    this.os.update();
     this.gloves.setPanelOrder(this.os.visible ? this.os.screen.mesh.renderOrder + 1 : 0);
     this.updatePointers();
     this.renderer.xr.updateCamera(this.head);
@@ -721,7 +724,7 @@ export class XRMode {
     if (distance > (this.S * 0.078) ** 2) this.armContact = false;
     if (this.armContact || distance > (this.S * 0.055) ** 2) return false;
     this.armContact = true;
-    if (!enabled || right.objectPinched || right.selectDown) return false;
+    if (!enabled || this.typing || right.objectPinched || right.selectDown) return false;
     const tip = this.os.visible ? this.wristFingertip(right) : null;
     if (tip && this.os.nearControl(tip)) return false;
     this.toggleWrist();
@@ -786,27 +789,56 @@ export class XRMode {
     audio.blip(615, 0.045, 'triangle', 0.065);
   }
 
-  private wristFingertip(hand: Hand) {
+  private wristFingertip(hand: Hand, finger = 0) {
     if (hand.source?.hand) {
-      const tip = hand.tracked.joints['index-finger-tip'];
+      const tip = hand.tracked.joints[FINGERTIPS[finger]];
       return hand.tracked.visible && tip?.visible ? tip.getWorldPosition(TIP) : null;
     }
-    return hand.source && this.gloves.jointWorld(hand.mount, 'index-finger-tip', TIP) ? TIP : null;
+    return hand.source && finger === 0 && this.gloves.jointWorld(hand.mount, 'index-finger-tip', TIP) ? TIP : null;
+  }
+
+  private handsAtKeyboard() {
+    if (!this.os.keyboardVisible) return false;
+    for (const hand of this.hands) {
+      if (!hand.source?.hand) continue;
+      for (let finger = 0; finger < FINGERTIPS.length; finger++) {
+        const tip = this.wristFingertip(hand, finger);
+        if (tip && this.os.nearKeyboard(tip, this.typing)) return true;
+      }
+    }
+    return false;
+  }
+
+  private touchWrist(hand: Hand, i: number, enabled: boolean) {
+    if (!enabled) {
+      this.os.clearHand(i);
+      return null;
+    }
+    const count = hand.source?.hand && this.os.keyboardVisible ? FINGERTIPS.length : 1;
+    let feedback = null;
+    for (let finger = 0; finger < count; finger++) {
+      const tap = this.os.touch(this.wristFingertip(hand, finger), i, finger);
+      if (!tap) continue;
+      // Each downstroke is already latched per finger. Share only the hand's feedback ring.
+      tap.use?.();
+      feedback ??= tap;
+    }
+    return feedback;
   }
 
   private touchHands(dt: number, enabled: boolean) {
     const clippy = this.app.clippy();
     const radius = Math.min(1.8, this.S * 0.014);
+    const wrist = this.os.visible;
     for (const [i, hand] of this.hands.entries()) {
       if (this.grabOwner === i) {
         hand.touch.update(dt, null, this.S);
         continue;
       }
       const tracked = !!hand.source?.hand;
-      const touching = enabled && (!tracked || (!hand.selectDown && !hand.objectPinched && !hand.scenePinched));
-      const tip = touching && this.os.visible ? this.wristFingertip(hand) : null;
-      let hit = this.os.touch(tip, i);
-      if (hand.source && touching && !hit && !this.os.visible) {
+      const touching = enabled && (!tracked || (wrist && this.typing) || (!hand.selectDown && !hand.objectPinched && !hand.scenePinched));
+      let hit = wrist ? this.touchWrist(hand, i, touching) : null;
+      if (!wrist && hand.source && touching) {
         // A controller grip is already a closed hand. Use the pointing finger to poke with it.
         const tips = tracked ? FINGERTIPS : FINGERTIPS.slice(0, 1);
         for (const finger of tips) {
@@ -822,7 +854,7 @@ export class XRMode {
       }
       if (tracked) {
         // A bare-finger tap talks on withdrawal. The same contact can become a grab while held.
-        if (!touching || !hand.tracked.visible) {
+        if (wrist || !touching || !hand.tracked.visible) {
           if (hand.clippyTouch === 'tap') hand.clippyTouch = 'none';
         } else if (hit?.key === this.clippy.root) {
           if (hand.objectPinched || this.grabOwner !== null) hand.clippyTouch = 'grab';
@@ -836,8 +868,10 @@ export class XRMode {
       if (hand.touch.update(dt, hit, this.S)) {
         this.gloves.select(hand.mount);
         this.pulse(i, 0.23, 16);
-        audio.blip(615, 0.045, 'triangle', 0.065);
-        hit?.use?.();
+        if (!wrist) {
+          audio.blip(615, 0.045, 'triangle', 0.065);
+          hit?.use?.();
+        }
       }
     }
   }
@@ -1424,6 +1458,18 @@ export class XRMode {
         else if (!walking && st.sel !== null && this.world.view === 'city') this.app.key(String((st.depth % 3) + 1));
       }
     }
+    this.typing = this.handsAtKeyboard();
+    if (this.typing) {
+      // A pinch that entered the keyboard must not release onto an old laser target.
+      for (const hand of this.hands) {
+        if (hand.selectDown || hand.wristTarget) hand.consumed = true;
+        hand.wristTarget = null;
+        hand.pinchUntilFrame = 0;
+        hand.aiming = false;
+      }
+      this.routePointer(undefined);
+      return;
+    }
     this.hands.forEach(h => this.aim(h));
     this.routePointer(this.hands[this.active]);
   }
@@ -1503,6 +1549,7 @@ export class XRMode {
     const hand = this.hands[i];
     if (!hand?.source || hand.consumed || this.gestureBusy) return;
     if (this.os.visible) {
+      if (this.typing || this.handsAtKeyboard()) return;
       const target = hand.wristTarget ?? this.pointWrist(hand);
       hand.wristTarget = null;
       this.active = i;

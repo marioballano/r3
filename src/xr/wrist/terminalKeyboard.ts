@@ -36,13 +36,13 @@ export class TerminalKeyboard extends PanelSurface {
     return changed;
   }
 
-  draw({ shifted, mode, busy }: KeyboardState, hover: string | null) {
+  draw({ shifted, mode, busy }: KeyboardState, hovered: ReadonlySet<string>) {
     // Start the flash on the first frame that displays it, even after a slow XR frame.
     const now = performance.now();
     for (const [region, until] of this.flashes) {
       if (until === null) this.flashes.set(region, now + PRESS_FLASH_MS);
     }
-    const key = JSON.stringify([shifted, mode, busy, hover, ...this.flashes.keys()]);
+    const key = JSON.stringify([shifted, mode, busy, [...hovered], ...this.flashes.keys()]);
     if (key === this.drawn) return;
     this.drawn = key;
     this.glass();
@@ -51,8 +51,14 @@ export class TerminalKeyboard extends PanelSurface {
     const paint = (label: string, action: string, x: number, y: number, w: number, h: number, accent = false, disabled = false) => {
       const id = `term:${action}`;
       const pressed = this.flashes.has(id.toLowerCase());
-      this.g.fillStyle = pressed ? '#b8fff0' : id === hover ? '#743568' : accent ? '#20596c' : '#172744';
+      const hover = hovered.has(id) && !disabled;
+      this.g.fillStyle = pressed ? '#b8fff0' : hover ? '#743568' : accent ? '#20596c' : '#172744';
       this.g.fillRect(x + 2, y + 2, w - 4, h - 4);
+      if (hover && !pressed) {
+        this.g.strokeStyle = '#ff8ce8';
+        this.g.lineWidth = 2;
+        this.g.strokeRect(x + 3, y + 3, w - 6, h - 6);
+      }
       const size = action.startsWith('char:') || action === 'erase' ? 26 : accent ? 22 : 17;
       this.text(label, x + w / 2, y + h / 2, `600 ${size}px ${MONO}`, pressed ? '#071d24' : '#f4faff', 'transparent', w - 12);
       if (!disabled) this.regions.push({ id, x0: x, y0: y, x1: x + w, y1: y + h });
@@ -72,7 +78,7 @@ export class TerminalKeyboard extends PanelSurface {
       paint('TEXT', 'text', PAD, y, side, KEY);
       paint('0x', 'char:0x', PAD, y + KEY, side, 2 * KEY, true);
       paint('Space', 'space', PAD, y + 3 * KEY, side, KEY);
-      this.drawHexes((PAD + side + right) / 2, y + 6, hover);
+      this.drawHexes((PAD + side + right) / 2, y + 6, hovered);
     } else {
       const cell = LETTER_WIDTH / 10;
       const rows = mode === 'symbols' ? SYMBOLS : LETTERS;
@@ -94,7 +100,7 @@ export class TerminalKeyboard extends PanelSurface {
     this.upload();
   }
 
-  private drawHexes(center: number, top: number, hover: string | null) {
+  private drawHexes(center: number, top: number, hovered: ReadonlySet<string>) {
     const pitch = 33.5;
     const radius = 31;
     const half = Math.sqrt(3) * radius / 2;
@@ -115,16 +121,18 @@ export class TerminalKeyboard extends PanelSurface {
         g.lineTo(x - half, y + radius / 2);
         g.lineTo(x - half, y - radius / 2);
         g.closePath();
-        g.fillStyle = pressed ? '#ffe09c' : hover === id ? '#61401c' : '#231c20';
+        const hover = hovered.has(id);
+        g.fillStyle = pressed ? '#ffe09c' : hover ? '#61401c' : '#231c20';
         g.fill();
-        g.lineWidth = hover === id ? 3 : 2;
-        g.strokeStyle = hover === id ? '#fff1aa' : '#ffbd52';
+        g.lineWidth = hover ? 3 : 2;
+        g.strokeStyle = hover ? '#fff1aa' : '#ffbd52';
         g.shadowColor = '#ff9c36';
         g.shadowBlur = 7;
         g.stroke();
         g.shadowBlur = 0;
         this.text(char, x, y, `600 30px ${MONO}`, pressed ? '#291604' : '#fff7ea');
-        this.regions.push({ id, x0: x - half, y0: y - radius, x1: x + half, y1: y + radius, hex: true });
+        // Tile the hit areas up to the midpoint between keys, including the painted gutters.
+        this.regions.push({ id, x0: x - stride / 2, y0: y - pitch, x1: x + stride / 2, y1: y + pitch, hex: true });
       });
     });
   }

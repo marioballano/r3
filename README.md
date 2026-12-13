@@ -295,8 +295,10 @@ With controllers, hold the left grip and click the left stick to open or close i
 - **CLIPPY** (experimental): summon or dismiss r2clippy, talk to him, turn **Voice** on or off, start a new
   conversation and reopen earlier replies.
 
-Tap tabs, buttons, and the QWERTY keyboard with either index finger. You can also aim a laser at either panel
-and pinch or pull the trigger. **Shift** enters capital letters and **Symbols** opens punctuation. **HEX**
+Tap tabs and buttons with either index finger. Type with any finger or thumb on either hand. Both lasers
+disappear as your hands approach the keyboard. Keys highlight under your fingertips and flash when pressed.
+Lift your finger to repeat a key. Pull both hands back to aim a laser and pinch, or use a controller trigger.
+**Shift** enters capital letters and **Symbols** opens punctuation. **HEX**
 opens a keypad for 0–9 and A–F, with a dedicated **0x** key. **TEXT** returns to QWERTY.
 
 ### r2clippy in the headset (experimental)

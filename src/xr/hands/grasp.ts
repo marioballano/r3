@@ -1,5 +1,6 @@
 import type { XRHandSpace } from 'three';
 
+export const FINGERTIPS = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip', 'thumb-tip'] as const;
 const FINGERS = ['middle', 'ring', 'pinky'] as const;
 
 /** Thumb-to-finger contact, allowing for the size of the tracked fingertip joints. */
