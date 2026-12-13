@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import { indexPinch, swimGrip } from './grasp';
 
-type ThumbGesture = 'tap' | 'left' | 'right';
+type ThumbGesture = 'tap' | 'jump' | 'left' | 'right';
 
 /** Read the thumb against the side of the index finger in wrist space. */
 export class Thumbstick {
   contact = false;
   readonly origin = new THREE.Vector3();
   readonly move = new THREE.Vector3();
-  private walking = false;
+  walking = false;
   private held = 0;
   private swiped = false;
   private deflection = 0;
@@ -60,7 +60,7 @@ export class Thumbstick {
       this.segment.set(middle.position, end.position);
       distance = Math.min(distance, this.segment.closestPointToPoint(thumb.position, true, this.closest).distanceTo(thumb.position));
     }
-    return distance <= (this.contact ? 0.038 : 0.025) && distance + 0.009 < tipDistance;
+    return distance <= (this.contact ? 0.044 : 0.031) && distance + 0.009 < tipDistance;
   }
 
   reset() {
@@ -71,6 +71,7 @@ export class Thumbstick {
     this.deflection = 0;
   }
 
+  get releaseJump() { return this.showPad && !this.walking && this.held >= 0.45; }
   get showPad() { return this.contact && !this.swiped && this.held >= 0.18; }
 
   /** After the initial swipe, keep turning only while the thumb stays pushed to one side. */
@@ -78,7 +79,7 @@ export class Thumbstick {
     return this.swiped ? Math.sign(this.deflection) * THREE.MathUtils.smoothstep(Math.abs(this.deflection), 0.007, 0.025) : 0;
   }
 
-  update(hand: THREE.XRHandSpace, headRight: THREE.Vector3, dt: number): ThumbGesture | undefined {
+  update(hand: THREE.XRHandSpace, headRight: THREE.Vector3, dt: number, aiming = false): ThumbGesture | undefined {
     const joints = hand.joints;
     const thumb = joints['thumb-tip']!, index = joints['index-finger-tip']!, wrist = joints.wrist!;
     // Closing a fist, losing tracking or rolling onto the tip cancels a tap.
@@ -87,10 +88,11 @@ export class Thumbstick {
       return;
     }
     if (!this.onSide(hand)) {
-      const tap = this.contact && !this.swiped && !this.walking && this.held >= 0.025 && this.held <= 0.32 &&
+      const released = this.contact && !this.swiped && !this.walking && this.held >= 0.025 &&
         thumb.position.distanceToSquared(index.position) > 0.035 ** 2;
+      const gesture = this.releaseJump || aiming ? 'jump' : 'tap';
       this.reset();
-      return tap ? 'tap' : undefined;
+      return released ? gesture : undefined;
     }
 
     this.inverseWrist.copy(wrist.quaternion).invert();
@@ -106,13 +108,13 @@ export class Thumbstick {
     const horizontal = this.deflection = travel.dot(this.right);
     // A held side contact makes the wrist a spring-centred stick. Lock the first
     // deliberate action through release so steering cannot also cast a teleport.
-    if (this.showPad) {
+    if (this.showPad && !aiming) {
       this.move.subVectors(wrist.position, this.origin).setY(0);
       const distance = this.move.length();
       if (distance > 0.028) this.walking = true;
       this.move.setLength(this.walking ? THREE.MathUtils.smoothstep(distance, 0.021, 0.11) : 0);
     }
-    if (!this.walking && !this.swiped && Math.abs(horizontal) >= 0.013 && horizontal * horizontal > travel.lengthSq() * 0.45) {
+    if (!aiming && !this.walking && !this.swiped && Math.abs(horizontal) >= 0.013 && horizontal * horizontal > travel.lengthSq() * 0.45) {
       this.swiped = true;
       this.move.set(0, 0, 0);
       return horizontal < 0 ? 'left' : 'right';

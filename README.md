@@ -99,11 +99,11 @@ shortcuts, updating WASM, and integration checks.
 - Double-click a `call` to follow it into the callee.
 - Press `Enter` on a selected block to visit its room on foot.
 
-**Buildings (`G` for Walk).** The camera descends near the selected tower or the binary's entry point and stops a few steps back from the entrance. Walk captures the mouse so you can look around. `Esc` frees it and a click captures it again. Moving the free cursor doesn't turn the camera. Footsteps follow your movement, and the camera sways gently as you walk. The system's reduced-motion setting turns off the sway. Every street entrance has a function nameplate. Look through the open doorway into the entry room, and look up to see `pdsf` strings written across nearby building facades.
+**Buildings (`G` for Walk).** The camera descends near the selected tower or the binary's entry point and stops a few steps back from the entrance. Walk captures the mouse so you can look around. `Esc` frees it and a click captures it again. Moving the free cursor doesn't turn the camera. Footsteps follow your movement, and the camera sways gently as you walk. The system's reduced-motion setting turns off the sway. Every street entrance has a function nameplate. The falling hex pairs on the entry room walls are visible through the arch from the street. Walk straight through to continue on the same floor. Look up to see `pdsf` strings written across nearby building facades.
 
 - Each room is a basic block. Green doors take the true branch, red doors take the false branch, and a blue door follows a single successor. Floor numbers count the fewest edges from the entry block. Doors for jumps to lower addresses use sliding elevators. Switch cases show their decimal value and any printable ASCII character. In spherical rooms they use circular openings.
 - Solid room and corridor walls leave the sightline open through doorways. Street and return doors have rounded arches, and the entry arch looks out onto the live street. Before entering a branch corridor, you can see its floor, walls and rails beside a glowing `pdsb` excerpt from the destination block.
-- The camera follows corridor bends while you walk. Long corridors pick up speed after the doorway. Floor arrows point from source to destination in either direction of travel, and jumping is disabled inside. Use `S` to back up, or turn around with the mouse and keep walking forward.
+- The camera follows corridor bends while you walk. Long corridors pick up speed after the doorway. Floor arrows point from source to destination in either direction of travel, and the desktop jump key is disabled inside. In VR, the arc follows the corridor floor. Use `S` to back up, or turn around with the mouse and keep walking forward.
 - Walk through doors and passages under your own control. Blocks with more than two exits are zero-gravity spheres with a grid of doors. Look toward a door and move forward, or use `Space` and `Q` to rise and descend.
 - The central orb turns green or red when the available ESIL establishes the branch outcome and amber when it remains unknown. Read the full block disassembly on the left wall.
 - The block's `pdsb` summary floats overhead. Calls glow pink. `Tab` cycles through the calls and then clears the selection. Aim at a call or select it with `Tab`, then press `Space` to teleport to its function or import relay. With no call target, press `Space` to jump.
@@ -245,6 +245,7 @@ face buttons.
 |---|---|
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
 | Hold your right thumb against the side of your index finger | Move the whole hand forward, back or sideways to travel. Return to the centre of the pad or release to stop. |
+| Hold the thumb still until the wrist says **Release to jump** | Aim the arc with your wrist and lift your thumb to jump. |
 | Tap the same spot briefly | Cast a curved jump arc. Aim with your wrist and tap again to jump to the ring. |
 | Swipe your right thumb left or right along the side of your index finger | Turn smoothly in that direction. Keep the thumb displaced to continue turning. |
 | Pinch both index fingers to their thumbs | Move both hands together to pan. Twist the pair to turn. Spread them apart to zoom in or bring them together to zoom out. |
@@ -253,7 +254,9 @@ face buttons.
 | Make two loose fists or pinch each thumb to its middle finger, then pull back or push forward | Swim forward or backward. |
 | Push both hands down or sweep both up | Rise or sink. Push down firmly to lift off from the floor. |
 | Sweep both hands together to either side | Swim sideways in the opposite direction. |
-| Sweep one hand back while the other reaches forward | Turn toward the hand you pull back. |
+| On foot, pull one arm back as the other reaches forward | Crawl toward the door you face. Keep alternating to follow the corridor. |
+| On foot, pinch one index finger to its thumb and pull toward your chest | Pull yourself forward. Open the hand, reach ahead and repeat with the other hand. |
+| In flight, pull one closed hand back while the other reaches forward | Turn toward the hand you pull back. |
 | Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
 | Touch the city floor, or point at it and pinch | Descend to street level near the spot you picked. |
 | Point at open sky from the street and pinch | Return to the city overview. |
@@ -266,12 +269,14 @@ back to the street or city overview.
 
 For the right-hand thumbstick, close WristOS and touch the side of the index finger between the knuckles.
 Hold until a small pad appears under your wrist. Move about 3 cm from centre to start and 11 cm for full speed.
-The curved arc replaces the selection lasers. A short tap keeps the arc out for aiming. Tilt your whole hand to
+The curved arc replaces the selection lasers. For a jump, keep the wrist still until **Release to jump** appears,
+then lift your thumb. You can also tap once to aim without holding contact. Tilt your whole hand to
 move the landing ring. Tap again to jump, or tap with no ring to cancel. A red arc means you cannot land there.
 Releasing after a walk or turn never confirms a jump.
 
 Approach **TRUE**, **FALSE** or **BACK** anywhere inside the lit opening. Keep moving forward to follow the
-corridor around bends. Pull back to retrace your steps. You can also point and pinch at a door to skip the walk.
+corridor around bends. You can alternate pulls with relaxed hands, or pinch and pull with one hand at a time.
+Moving the thumbstick hand backward retraces your steps. The jump ring follows the slope inside a corridor. You can also point and pinch at a door to skip the walk.
 
 With two index pinches, frame the target between your hands. Pull the scene toward you to approach, or push
 it away to retreat. Pan and travel slow down near objects. In VR, zoom moves your viewpoint. On a tabletop

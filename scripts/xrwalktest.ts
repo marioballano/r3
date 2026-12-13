@@ -106,7 +106,7 @@ try {
         }
       };
       let corridor = false;
-      let blockedCast = false;
+      let corridorJump = false;
       input(-1);
       for (let i = 0; i < 1440 && w.room === room; i++) {
         if (grabbing || '${side}' === 'crawl') {
@@ -134,7 +134,27 @@ try {
         }
         xr.before(1 / 60);
         corridor ||= w.inCorridor;
-        if (w.inCorridor && xr.teleport.root.visible && !xr.teleport.valid) blockedCast = true;
+        if ('${side}' === 'hand' && !corridorJump && w.inCorridor && w.walkPassage.travelled > 0.6) {
+          input(0);
+          const h = xr.hands.find(h => h.source.handedness === 'right');
+          const thumb = (x, frames) => {
+            h.source.hand.get('thumb-tip').pose[0] = x;
+            h.tracked.joints['thumb-tip'].position.x = x;
+            for (let j = 0; j < frames; j++) xr.before(1 / 60);
+          };
+          thumb(0.1, 15);
+          if (xr.teleportAiming || xr.blink) throw new Error('stick release jumped');
+          thumb(0.18, 35);
+          if (!xr.teleport.valid || !xr.thumbHint.mesh.visible || !xr.thumbstick.releaseJump)
+            throw new Error('missing corridor jump or cue');
+          const landing = xr.teleport.landing.clone();
+          thumb(0.1, 25);
+          if (xr.headWorld().setY(landing.y).distanceTo(landing) > 0.04)
+            throw new Error('missed corridor landing ' + landing.toArray() + ' eye ' + xr.headWorld().toArray());
+          corridorJump = true;
+          thumb(0.18, 1);
+          input(-1);
+        }
         await Promise.resolve();
         if (w.rig.walkBlocked) await new Promise(resolve => setTimeout(resolve, 5));
       }
@@ -148,7 +168,7 @@ try {
           h.tracked.joints['thumb-tip'].position.fromArray(thumb);
         }
       }
-      if ('${side}' === 'hand' && !blockedCast) throw new Error('expected a blocked jump arc in the corridor');
+      if ('${side}' === 'hand' && !corridorJump) throw new Error('did not jump in corridor');
       return { expected, actual: w.room.block.addr, corridor, eye: xr.headWorld().toArray(), target: target.toArray(), inPassage: w.inPassage };
     })()`);
     console.log(label, side, result);

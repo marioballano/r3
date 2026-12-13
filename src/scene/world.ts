@@ -1640,7 +1640,8 @@ export class World {
     return { pos: cam.position.clone(), target };
   }
 
-  get inCorridor() { return !!this.passage?.route; }
+  get walkPassage() { return this.passage?.route; }
+  get inCorridor() { return !!this.walkPassage; }
   get inPassage() { return this.passage !== null; }
   get corridorDirection() { return this.rig.walkDirection * (this.passage?.route?.reverse ? -1 : 1); }
   get corridorDestination() { return this.passage?.landing?.block.addr; }

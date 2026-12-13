@@ -171,6 +171,8 @@ export class XRMode {
   private readonly crawl = new Crawl();
   private readonly thumbstick = new Thumbstick();
   private readonly thumbPad = new ThumbPad();
+  private readonly thumbHint = new TextPanel(512, 122, 0.175);
+  private thumbHintText = '';
   private readonly castRay = new THREE.Ray();
   private readonly castDirection = new THREE.Vector3();
   private readonly teleport = new HandTeleport();
@@ -218,7 +220,7 @@ export class XRMode {
   private follow = false;
   private followHead = new THREE.Vector3();
   private streetScale: number | null = null;
-  private blink: { t: number; turn: number; done: boolean; landing?: THREE.Vector3 } | null = null;
+  private blink: { t: number; turn: number; done: boolean; landing?: THREE.Vector3; passage?: World['walkPassage'] } | null = null;
   private vig = 0;
   private vel = new THREE.Vector3();
   /** fade back in after a teleport (uBlink) */
@@ -250,7 +252,8 @@ export class XRMode {
     rig.visible = false;
     head.layers.mask = this.engine.camera.layers.mask;
     head.add(this.comfort);
-    rig.add(head, this.thumbPad);
+    this.thumbHint.mesh.visible = false;
+    rig.add(head, this.thumbPad, this.thumbHint.mesh);
     this.tip.mesh.visible = false;
     rig.add(this.tip.mesh);
     this.clippy = new XRClippy(this.renderer);
@@ -639,6 +642,7 @@ export class XRMode {
     this.thumbPad.update(this.thumbstick);
     if (right && (this.teleportAiming || this.thumbstick.contact)) this.updateTeleportPreview(right, dt);
     else this.teleport.hide();
+    this.updateThumbHint(right);
     // the virtual camera follows the head, except while a flight is driving it
     const cam = this.engine.camera;
     const eye = this.headWorld();
@@ -927,10 +931,16 @@ export class XRMode {
       if (!b.done) {
         b.done = true;
         const eye = this.headWorld();
-        if (b.landing && !this.world.transitioning && !this.world.rig.walkBlocked && !this.world.inPassage) {
-          eye.copy(b.landing).y += this.headLocal.y * this.S;
-          if (this.world.xrTeleportBlocked(eye) || this.world.xrTeleportBlocked(b.landing)) this.headWorld(eye);
-          else {
+        const w = this.world;
+        if (b.landing && !w.transitioning && !w.rig.walkBlocked && b.passage === w.walkPassage) {
+          const destination = b.landing.clone();
+          destination.y += this.headLocal.y * this.S;
+          if (b.passage || (!w.xrTeleportBlocked(destination) && !w.xrTeleportBlocked(b.landing))) {
+            if (b.passage) {
+              w.rig.walkCollision(destination, eye);
+              destination.y = w.rig.walkFloor - EYE_HEIGHT + this.headLocal.y;
+            }
+            eye.copy(destination);
             this.lastEye = null;
             this.swimLift = 0;
             this.vel.set(0, 0, 0);
@@ -994,33 +1004,54 @@ export class XRMode {
     if (!hand || !this.canUseThumb(hand) || !this.thumbstick.available(hand.tracked)) return this.cancelThumbstick();
     const held = this.thumbstick.contact;
     this.headRight.set(1, 0, 0).applyQuaternion(this.headLocalQ).setY(0).normalize();
-    const gesture = this.thumbstick.update(hand.tracked, this.headRight, dt);
+    const gesture = this.thumbstick.update(hand.tracked, this.headRight, dt, this.teleportAiming);
     if (!held && this.thumbstick.contact) {
       this.consumeSelects();
       this.vel.set(0, 0, 0);
       hand.objectPinched = false;
     }
-    if (this.thumbstick.move.lengthSq() || this.world.inPassage || this.world.rig.walkBlocked) this.teleportAiming = false;
+    if (this.thumbstick.move.lengthSq() || this.world.rig.walkBlocked) this.teleportAiming = false;
     if (!gesture) return;
-    if (gesture !== 'tap') {
+    if (gesture === 'left' || gesture === 'right') {
       this.thumbTurn = { elapsed: 0, angle: gesture === 'left' ? THUMB_TURN : -THUMB_TURN };
       return;
     }
 
-    if (this.world.inPassage || this.world.rig.walkBlocked) return;
-    if (!this.teleportAiming) {
+    if (this.world.rig.walkBlocked) return;
+    if (gesture === 'tap') {
       this.teleportAiming = true;
       this.vel.set(0, 0, 0);
       audio.blip(740, 0.06, 'triangle', 0.07);
       return;
     }
     if (this.teleport.valid) {
-      this.blink = { t: 0, turn: 0, done: false, landing: this.teleport.landing.clone() };
+      this.blink = { t: 0, turn: 0, done: false, landing: this.teleport.landing.clone(), passage: this.world.walkPassage };
       this.thumbTurn = null;
       audio.blip(940, 0.07, 'triangle', 0.07);
     }
     this.teleportAiming = false;
     this.teleport.hide();
+  }
+
+  private updateThumbHint(hand?: Hand) {
+    const hint = this.thumbHint.mesh;
+    const wrist = hand?.tracked.joints.wrist;
+    const stick = this.thumbstick;
+    hint.visible = !!wrist?.visible && this.teleport.root.visible && (this.teleportAiming || stick.showPad);
+    if (!hint.visible || !wrist) return;
+    const lines = stick.walking ? ['#MOVE HAND TO STEER', 'Lift thumb to stop']
+      : this.teleportAiming || stick.releaseJump
+        ? this.teleport.valid ? ['~AIM WITH WRIST', stick.contact ? '#Release to jump' : '#Tap side again to jump']
+          : ['@NO LANDING', 'Aim along clear floor']
+        : ['~PUSH HAND TO WALK', 'Hold still to aim a jump'];
+    const key = lines.join(' ');
+    if (key !== this.thumbHintText) {
+      this.thumbHint.draw(lines);
+      this.thumbHintText = key;
+    }
+    hint.position.copy(wrist.position);
+    hint.position.y += 0.085;
+    hint.lookAt(this.headWorld());
   }
 
   private updateTeleportPreview(hand: Hand, dt: number) {

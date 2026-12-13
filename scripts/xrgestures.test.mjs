@@ -290,3 +290,20 @@ test('a lone reach or wrist reacquisition cannot start walking in a room', () =>
   crawl.update(0.01, aim, l, undefined, true, false, true);
   assert.equal(crawl.power, 0);
 });
+
+test('a steady side hold jumps on release and aiming survives a moving wrist', () => {
+  const stick = new Thumbstick(), hand = handAt();
+  for (let i = 0; i < 36; i++) stick.update(hand, right, 1 / 60);
+  assert.ok(stick.releaseJump);
+  const thumb = hand.joints['thumb-tip'].position;
+  thumb.x -= 0.06;
+  assert.equal(stick.update(hand, right, 1 / 60), 'jump');
+  thumb.x += 0.06;
+  for (let i = 0; i < 24; i++) {
+    for (const joint of Object.values(hand.joints)) joint.position.z -= 0.005;
+    stick.update(hand, right, 1 / 60, true);
+    assert.ok(!stick.walking);
+  }
+  thumb.x -= 0.06;
+  assert.equal(stick.update(hand, right, 1 / 60, true), 'jump');
+});

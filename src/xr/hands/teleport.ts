@@ -20,6 +20,7 @@ export class HandTeleport {
   private readonly marker = new THREE.Mesh(new THREE.RingGeometry(0.73, 1, 32), new THREE.MeshBasicMaterial({ color: AIM, toneMapped: false, depthWrite: false, side: THREE.DoubleSide }));
   private readonly at = new THREE.Vector3();
   private readonly eye = new THREE.Vector3();
+  private readonly normal = new THREE.Vector3();
 
   constructor() {
     this.root.name = 'xr-hand-teleport';
@@ -46,11 +47,20 @@ export class HandTeleport {
     const duration = THREE.MathUtils.clamp(flight, 0.06, 1.65);
     // In the city, pad the samples to cover gaps between them when the rig is scaled up.
     const clearance = world.view === 'city' ? 0.06 + Math.min(1.5, speed * duration / (SAMPLES - 1) / 2) : 0.06;
+    const passage = world.walkPassage;
+    this.normal.copy(UP);
+    const step = passage && !world.rig.walkBlocked && passage.castFloor(direction, this.landing, this.normal);
     let count = 0;
     for (let i = 0; i < SAMPLES; i++) {
       const t = duration * i / (SAMPLES - 1);
-      this.at.copy(origin).addScaledVector(direction, speed * t);
-      this.at.y = Math.max(floor, origin.y + rise * t - gravity * t * t);
+      if (step) {
+        const u = i / (SAMPLES - 1);
+        this.at.lerpVectors(origin, this.landing, u);
+        this.at.y += 1.5 * u * (1 - u);
+      } else {
+        this.at.copy(origin).addScaledVector(direction, speed * t);
+        this.at.y = Math.max(floor, origin.y + rise * t - gravity * t * t);
+      }
       if (i) {
         const length = this.tangent.subVectors(this.at, this.previous).length();
         const radius = scale * (0.002 + 0.003 * i / SAMPLES);
@@ -61,8 +71,7 @@ export class HandTeleport {
         this.line.setMatrixAt(count++, this.segment.matrix);
       }
       this.previous.copy(this.at);
-      // A passage owns the floor and crossing logic. Keep the cast visible but never offer a landing.
-      if (world.inPassage || world.rig.walkBlocked) continue;
+      if (passage || world.rig.walkBlocked) continue;
       if (world.xrTeleportBlocked(this.at, clearance)) break;
       if (i !== SAMPLES - 1 || flight !== duration) continue;
       this.landing.copy(this.at).setY(floor);
@@ -71,11 +80,15 @@ export class HandTeleport {
         !world.xrTeleportBlocked(this.landing) && !world.xrTeleportBlocked(this.eye);
     }
 
+    if (step) this.valid = true;
     this.line.instanceMatrix.needsUpdate = true;
     this.line.count = count;
     this.line.material.color.setHex(this.valid ? AIM : BLOCKED);
     this.marker.visible = this.valid;
-    this.marker.position.copy(this.landing).y += 0.014 * scale;
+    // Clear the raised room tiles, door strips and corridor chevrons.
+    this.marker.position.copy(this.landing).addScaledVector(this.normal, 0.075 * scale);
+    this.marker.quaternion.setFromUnitVectors(UP, this.normal);
+    this.marker.rotateX(-Math.PI / 2);
     this.marker.scale.setScalar(0.14 * scale);
   }
 }

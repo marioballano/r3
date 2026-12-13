@@ -216,6 +216,32 @@ export class WalkPassage {
     return target.sub(eye).normalize();
   }
 
+  /** Keep short casts on the current bend, within the range of nearestSegment.
+   * A cast at the last step can carry the walker past the same threshold as a stick. */
+  castFloor(direction: THREE.Vector3, floor: THREE.Vector3, normal: THREE.Vector3) {
+    const last = this.path.length - 1;
+    const i = Math.min(last - 1, Math.floor(this.progress));
+    const tangent = this.path[i + 1].clone().sub(this.path[i]).setY(0).normalize();
+    const facing = direction.dot(tangent);
+    if (Math.abs(facing) < 0.14 || direction.y > 0.75) return false;
+    const distance = THREE.MathUtils.clamp(1.65 + direction.y, 0.65, 1.8);
+    const step = this.progress + Math.sign(facing) * Math.min(5, distance * this.samplesPerUnit);
+    normal.set(0, 1, 0);
+    if (step <= 0 || step >= last) {
+      const door = step <= 0 ? this.start : this.end;
+      const depth = step <= 0 ? this.entryDepth : WALK_RADIUS + 0.04;
+      floor.copy(door.eye).addScaledVector(door.outward, -depth - 0.08);
+    } else {
+      const index = Math.floor(step);
+      const a = this.path[index], b = this.path[index + 1];
+      floor.lerpVectors(a, b, step - index);
+      tangent.subVectors(b, a).normalize();
+      normal.addScaledVector(tangent, -tangent.y).normalize();
+    }
+    floor.y -= EYE_HEIGHT;
+    return true;
+  }
+
   private nearestSegment(pos: THREE.Vector3) {
     const last = this.path.length - 2;
     let best = Infinity;
