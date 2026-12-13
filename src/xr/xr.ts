@@ -44,6 +44,8 @@ const EYE_PX = 1400;
 const TARGET_HZ = 90;
 const TURN_RATE = THREE.MathUtils.degToRad(100);
 const SWIM_TURN_RATE = THREE.MathUtils.degToRad(75);
+const PINCH_PAN_GAIN = 3;
+const PINCH_ZOOM_GAIN = 2.2;
 
 export interface XRAppHooks extends WristApp {
   /** run a desktop shortcut (same path as the keyboard) */
@@ -842,7 +844,10 @@ export class XRMode {
 
     // Pivot around the point under the grips. On a table the model scales; in VR the viewer dollies.
     const distance = grip.eyeOffset.length();
-    let ratio = grip.span / span;
+    const spread = Math.log(span / grip.span);
+    // Keep fine adjustments direct and amplify a deliberate spread or drag.
+    const zoomGain = THREE.MathUtils.lerp(1, PINCH_ZOOM_GAIN, THREE.MathUtils.smoothstep(Math.abs(spread), 0.04, 0.28));
+    let ratio = Math.exp(-spread * zoomGain);
     if (!walking && this.scaleMode === 'table') {
       this.S = THREE.MathUtils.clamp(grip.scale * ratio, 1, grip.maxScale);
       ratio = this.S / grip.scale;
@@ -852,9 +857,10 @@ export class XRMode {
       ratio = Math.max(minDistance / Math.max(distance, 0.001), ratio);
     }
     this.pinchPan.subVectors(mid, grip.midpoint).applyQuaternion(this.rig.quaternion);
+    const panGain = THREE.MathUtils.lerp(1, PINCH_PAN_GAIN, THREE.MathUtils.smoothstep(this.pinchPan.length(), 0.02, 0.11));
     const position = this.pinchPosition.copy(grip.pivot).addScaledVector(grip.eyeOffset, ratio)
       .addScaledVector(grip.headOffset, -this.S)
-      .addScaledVector(this.pinchPan, -Math.max(this.S, distance * ratio / grip.handDepth));
+      .addScaledVector(this.pinchPan, -Math.max(this.S, distance * ratio / grip.handDepth) * panGain);
     if (walking) this.movePinchOnFoot(position, dt);
     else {
       this.rig.position.copy(position);
@@ -871,7 +877,7 @@ export class XRMode {
     const w = this.world, wr = w.rig;
     const motion = position.sub(this.rig.position);
     if (!wr.zeroGravity) motion.y = 0;
-    motion.clampLength(0, WALK * 1.5 * dt);
+    motion.clampLength(0, RUN * dt);
     const steps = Math.ceil(motion.length() / WALK_STEP);
     if (!steps) return;
     motion.divideScalar(steps);
