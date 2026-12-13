@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 
 const MAX_DELTA = 0.13;
-const DEADZONE = 0.13;
+const DEADZONE = 0.10;
 const FULL_STROKE_SPEED = 1.15;
-const TURN_DEADZONE = 0.22;
+const TURN_DEADZONE = 0.18;
+const FULL_TURN_SPEED = 2.2;
+const MIN_HAND_SPAN = 0.18;
 
-/** A paired pull through reference space. Forward reach recovers the stroke. */
+/** Push through the water with both wrists. Rotate their shared axis to steer. */
 export class Swim {
   readonly velocity = new THREE.Vector3();
   turn = 0;
@@ -13,7 +15,8 @@ export class Swim {
   private readonly lastRight = new THREE.Vector3();
   private readonly leftDelta = new THREE.Vector3();
   private readonly rightDelta = new THREE.Vector3();
-  private readonly forward = new THREE.Vector3();
+  private readonly previousSpan = new THREE.Vector3();
+  private readonly span = new THREE.Vector3();
   active = false;
 
   reset() {
@@ -23,7 +26,7 @@ export class Swim {
   }
 
   update(dt: number, left: THREE.Vector3 | undefined, right: THREE.Vector3 | undefined,
-    head: THREE.Quaternion, planar: boolean): THREE.Vector3 {
+    planar: boolean): THREE.Vector3 {
     this.velocity.set(0, 0, 0);
     if (!left || !right || dt <= 0) {
       this.reset();
@@ -32,6 +35,8 @@ export class Swim {
 
     this.leftDelta.subVectors(this.lastLeft, left);
     this.rightDelta.subVectors(this.lastRight, right);
+    this.previousSpan.subVectors(this.lastRight, this.lastLeft).setY(0);
+    this.span.subVectors(right, left).setY(0);
     this.lastLeft.copy(left);
     this.lastRight.copy(right);
     const wasActive = this.active;
@@ -41,23 +46,20 @@ export class Swim {
       return this.velocity;
     }
 
-    this.forward.set(0, 0, -1).applyQuaternion(head);
-    if (planar) {
-      this.forward.setY(0).normalize();
-      this.leftDelta.y = this.rightDelta.y = 0;
+    let targetTurn = 0;
+    if (Math.min(this.span.lengthSq(), this.previousSpan.lengthSq()) >= MIN_HAND_SPAN ** 2) {
+      const cross = this.previousSpan.z * this.span.x - this.previousSpan.x * this.span.z;
+      const yawSpeed = Math.atan2(cross, this.previousSpan.dot(this.span)) / dt;
+      const power = THREE.MathUtils.clamp((Math.abs(yawSpeed) - TURN_DEADZONE) / (FULL_TURN_SPEED - TURN_DEADZONE), 0, 1);
+      targetTurn = Math.sign(yawSpeed) * power;
     }
-    const l = this.leftDelta.dot(this.forward) / dt;
-    const r = this.rightDelta.dot(this.forward) / dt;
-    // Alternate arms to pivot. A paired pull turns only when the wrists move in opposite directions.
-    const opposed = l * r < 0 ? Math.min(Math.abs(l), Math.abs(r)) : 0;
-    const yaw = Math.sign(l - r) * THREE.MathUtils.clamp((opposed - TURN_DEADZONE) / (FULL_STROKE_SPEED - TURN_DEADZONE), 0, 1);
-    this.turn = THREE.MathUtils.lerp(this.turn, yaw, 1 - Math.exp(-dt * 18));
-    const strength = (l + r) * 0.5;
-    if (Math.min(l, r) < -0.07 || strength <= DEADZONE) return this.velocity;
+    this.turn = THREE.MathUtils.lerp(this.turn, targetTurn, 1 - Math.exp(-dt * 18));
 
-    const power = THREE.MathUtils.clamp((strength - DEADZONE) / (FULL_STROKE_SPEED - DEADZONE), 0, 1);
-    this.velocity.addVectors(this.leftDelta, this.rightDelta).multiplyScalar(0.5 / dt);
-    this.velocity.lerp(this.forward.multiplyScalar(strength), 0.35).setLength(power);
-    return this.velocity;
+    if (planar) this.leftDelta.y = this.rightDelta.y = 0;
+    this.velocity.addVectors(this.leftDelta, this.rightDelta).normalize();
+    // Outward/inward sweeps cancel laterally. Only the motion shared by both hands propels you.
+    const sharedSpeed = Math.min(this.leftDelta.dot(this.velocity), this.rightDelta.dot(this.velocity)) / dt;
+    const power = THREE.MathUtils.clamp((sharedSpeed - DEADZONE) / (FULL_STROKE_SPEED - DEADZONE), 0, 1);
+    return this.velocity.multiplyScalar(power);
   }
 }

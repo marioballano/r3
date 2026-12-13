@@ -755,7 +755,7 @@ export class XRMode {
       this.swim.reset();
       return this.swim.velocity;
     }
-    const velocity = this.swim.update(dt, this.swimWrist('left'), this.swimWrist('right'), this.headLocalQ, planar);
+    const velocity = this.swim.update(dt, this.swimWrist('left'), this.swimWrist('right'), planar);
     if (Math.abs(this.turnRate) <= 0.002 && Math.abs(this.swim.turn) > 0.005) {
       this.place(this.headWorld(), this.headYaw() + this.swim.turn * SWIM_TURN_RATE * dt);
     }
@@ -788,6 +788,10 @@ export class XRMode {
     want.multiplyScalar(speed * boost);
     const swim = this.swimTarget(dt, speed * 0.7, false);
     if (this.swim.active && want.lengthSq() < 1e-6) want.copy(swim);
+    if ((this.follow || this.world.transitioning) && want.lengthSq() < 1e-6) {
+      this.vel.set(0, 0, 0);
+      return;
+    }
     this.vel.lerp(want, 1 - Math.exp(-dt * 8));
     if (this.vel.lengthSq() < 1e-6 * speed * speed) return;
     if (this.follow) {
@@ -866,7 +870,8 @@ export class XRMode {
         this.rig.position.x += p.x - eye.x;
         this.rig.position.z += p.z - eye.z;
         // a corridor ramp or the room just entered changes the floor under the feet
-        if (!this.follow && !wr.zeroGravity) this.rig.position.y = wr.walkFloor - EYE_HEIGHT;
+        if (wr.zeroGravity) this.rig.position.y += p.y - eye.y;
+        else if (!this.follow) this.rig.position.y = wr.walkFloor - EYE_HEIGHT;
         this.rig.updateMatrixWorld(true);
       }
     }

@@ -233,7 +233,7 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | on foot: A · B | enter the door in front or take the room exit you face · return to the previous view |
 | left stick click · right stick click | focus depth 1/2/3 · overview |
 | left grip + X / Y | previous / next WristOS tab |
-| both grips + arm pull | swim |
+| both grips + paired strokes | swim |
 
 With headset hand tracking enabled, put down the controllers to use your hands. Both gloves follow all five
 fingers independently. The sleeves aim toward elbows estimated from the headset and wrists. With controllers,
@@ -244,13 +244,16 @@ face buttons.
 |---|---|
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
-| Pinch thumb to middle finger on both hands and pull both arms back | Swim forward. Reach forward to reset the stroke, then pull again. Look where you want to go. |
-| Keep both swim pinches, pull one arm back and reach with the other | Turn toward the hand you pull back. |
+| Pinch each thumb to its middle finger, then pull both hands back or push both forward | Swim forward or backward. |
+| Push both hands down or sweep both up | Rise or sink where swimming has vertical movement. |
+| Sweep both hands together to either side | Swim sideways in the opposite direction. |
+| Sweep one hand back while the other reaches forward | Turn toward the hand you pull back. |
 | Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
 | Touch a building, wall or Clippy | Get a visual and audio response. Touch Clippy to talk or send the question. |
 
-Swimming follows the floor in streets and rooms, with vertical movement available in flight and zero-gravity
-rooms. On foot, **STATUS** offers a way back to the street or city overview.
+Hold both pinches through the stroke. Open either pinch to reset your hands for the next stroke without
+swimming back. Grounded streets and rooms follow the floor. Flight and zero-gravity rooms also support
+vertical movement. On foot, **STATUS** offers a way back to the street or city overview.
 
 ### WristOS
 

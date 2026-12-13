@@ -196,7 +196,6 @@ const help: Tab = {
           'R stick turn · rise / sink',
           c.view === 'function' ? 'R grip + flick  walk the flow' : 'L click depth  R click overview',
           'R grip + A  walk the streets',
-          'trigger on Clippy  talk to him',
         ]
       : [
           'L stick walk · grip run',
@@ -205,14 +204,16 @@ const help: Tab = {
           c.inside ? 'B previous view' : 'A enter the door in front',
           c.inside ? '' : 'B previous view · R grip + A orbit',
           'X call graph',
-          'trigger on Clippy  talk to him',
         ];
     return {
       head: [
         { text: 'HANDS', style: 'group' },
         { text: 'Point and pinch index to thumb to select', style: 'dim' },
-        { text: 'Pinch middle fingers and pull both arms to swim', style: 'dim' },
+        { text: 'Swim: pinch thumbs to middle fingers', style: 'dim' },
+        { text: 'Pull back to go forward · push forward to back up', style: 'dim' },
+        { text: 'Push down to rise · sweep up to sink', style: 'dim' },
         { text: 'Pull one arm as the other reaches to turn', style: 'dim' },
+        { text: 'Open either pinch to reset your stroke', style: 'dim' },
         { text: c.walking ? 'Touch a door or point and pinch to use it' : 'Hold both hands open, then lower them for street', style: 'dim' },
         { text: 'CONTROLLERS', style: 'group' },
         ...lines.filter(Boolean).map((text): Row => ({ text, style: 'dim' })),
