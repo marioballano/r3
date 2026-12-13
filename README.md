@@ -209,8 +209,9 @@ the radar when the browser supports WebXR:
 - **ENTER XR (MR)** shows the scene in your room using passthrough. It opens at tabletop scale
   unless you are on foot, where it keeps your walking position and life-size scale.
 
-Pick the binary in the 2D page first (JACK IN, then the picker), then enter VR. Open **TERM** on WristOS to
-run commands in the same radare2 session. The Inspector is available on the desktop.
+Enter VR or XR from the start screen to choose a binary in **FILES** on WristOS. You can also use **JACK IN**
+in the browser first. If you switch modes with the picker open, you keep the current folder and filter.
+Open **TERM** on WristOS to run commands in the same radare2 session. The Inspector is available on the desktop.
 
 WebXR needs a secure context, so the headset has to open r3 either on `localhost` or over HTTPS:
 
@@ -301,6 +302,9 @@ With controllers, hold the left grip and click the left stick to open or close i
 - **XR** shows the current environment. Tap **Exit VR** or **Exit XR** to return to the browser.
   Tap **Enter XR** for passthrough or **Enter VR** for the virtual world. If the browser needs
   another tap, use the highlighted button above the radar. Unavailable modes are dimmed.
+- **FILES** browses the host computer. Tap a folder to enter it or a file to open it. Use **Filter / path**
+  to narrow the list by name, or tap **Path** on the keyboard to enter a path and press **Open**.
+  To switch binaries, choose **Open another binary** or run `:open` in **TERM**.
 - **STATUS**: view, file, selection, seek, scale and street navigation.
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.

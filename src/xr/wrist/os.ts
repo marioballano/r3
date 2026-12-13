@@ -38,6 +38,7 @@ export class WristOS {
   tab = 0;
   get inSourceTab() { return this.tab === TABS.length; }
   get inTerminalTab() { return TABS[this.tab]?.name === 'TERM'; }
+  get inFilesTab() { return TABS[this.tab]?.name === 'FILES'; }
   get tabCount() { return this.ctx().live ? LIVE_TABS.length : TABS.length; }
   tabIndex(name: string) { return LIVE_TABS.findIndex(tab => tab.name === name); }
   private cursor = 0;
@@ -71,7 +72,14 @@ export class WristOS {
   }
 
   get visible() { return this.screen.mesh.visible; }
-  get keyboardVisible() { return this.visible && this.inTerminalTab && this.keyboard.mesh.visible; }
+  get keyboardVisible() { return this.visible && this.keyboard.mesh.visible; }
+
+  private input(c: WristCtx) {
+    if (this.inFilesTab && c.files?.editing) return c.files;
+    if (this.inTerminalTab && c.ready) return c.terminal;
+  }
+
+  get textInput() { return this.visible ? this.input(this.ctx()) : undefined; }
 
   toggle(head: THREE.Vector3, facing: THREE.Quaternion) {
     if (this.visible) return this.hide();
@@ -176,7 +184,8 @@ export class WristOS {
     }
     const tabs = c.live ? LIVE_TABS : TABS;
     const v = (tabs[this.tab] ?? tabs[0]).view(c);
-    const items = v.items.filter(isItem);
+    const items = v.items.every(isItem) ? v.items : v.items.filter(isItem);
+    if (this.inFilesTab && items !== this.items) this.cursor = 0;
     this.items = items;
     this.cursor = Math.max(0, Math.min(this.cursor, items.length - 1));
     const page = Math.floor(this.cursor / PAGE);
@@ -207,11 +216,12 @@ export class WristOS {
         rows.push({ text: e.text, note: e.note, style: 'item', num: (k % PAGE) + 1, cursor: k === this.cursor, hit: `item:${k}` });
       }
       k++;
+      if (k >= (page + 1) * PAGE) break;
     }
-    const keyboardVisible = this.inTerminalTab && c.ready;
-    if (this.keyboard.mesh.visible && !keyboardVisible) this.resetTouches();
-    this.keyboard.mesh.visible = keyboardVisible;
-    const footer = keyboardVisible ? 'Swipe output ↑↓ · Tap keys · Return runs' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
+    const input = this.input(c);
+    if (this.keyboard.mesh.visible && !input) this.resetTouches();
+    this.keyboard.mesh.visible = !!input;
+    const footer = input === c.terminal ? 'Swipe output ↑↓ · Tap keys · Return runs' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
     const hovered = this.grabbedBy !== null ? 'chrome:grab' : this.taps[1].screen.hover ?? this.taps[0].screen.hover ?? this.hover;
     const hover = hovered?.startsWith('term:') ? null : hovered;
     const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover };
@@ -220,13 +230,13 @@ export class WristOS {
       this.drawn = key;
       this.screen.draw(frame);
     }
-    if (keyboardVisible) {
+    if (input) {
       const hoveredKeys = new Set<string>();
       for (const tap of this.taps) {
         for (const key of tap.keyboard) if (key.hover) hoveredKeys.add(key.hover);
       }
       if (!hoveredKeys.size && this.hover?.startsWith('term:')) hoveredKeys.add(this.hover);
-      this.keyboard.draw(c.terminal.keyboardState, hoveredKeys);
+      this.keyboard.draw(input.keyboardState, hoveredKeys);
     }
     this.dirty = false;
   }
@@ -253,12 +263,13 @@ export class WristOS {
     this.dirty = true;
   }
 
-  private setTab(i: number) {
+  setTab(i: number) {
     const live = this.ctx().live;
     const count = this.tabCount;
     this.tab = (i + count) % count;
     if (live && !this.inSourceTab) live.source.editing = false;
-    if (!this.inTerminalTab) this.keyboard.mesh.visible = false;
+    this.items = [];
+    this.keyboard.mesh.visible = false;
     this.cursor = 0;
     this.hover = null;
     this.resetTouches();
@@ -433,9 +444,10 @@ export class WristOS {
     if (h === 'chrome:grab' || !h) return;
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
+    else if (h.startsWith('file:') && this.inFilesTab) this.ctx().files?.press(h.slice(5));
     else if (h.startsWith('term:') && this.keyboardVisible) {
       this.keyboard.flash(h);
-      this.ctx().terminal.press(h.slice(5));
+      this.textInput?.press(h.slice(5));
     }
     else if (h?.startsWith('page:')) {
       const pages = Math.ceil(this.items.length / PAGE);

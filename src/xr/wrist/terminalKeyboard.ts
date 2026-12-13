@@ -9,6 +9,7 @@ const LETTER_WIDTH = 470;
 const PRESS_FLASH_MS = 170;
 
 export interface KeyboardState {
+  field?: 'filter' | 'path';
   shifted: boolean;
   mode: 'text' | 'symbols' | 'hex';
   busy: boolean;
@@ -36,13 +37,13 @@ export class TerminalKeyboard extends PanelSurface {
     return changed;
   }
 
-  draw({ shifted, mode, busy }: KeyboardState, hovered: ReadonlySet<string>) {
+  draw({ shifted, mode, busy, field }: KeyboardState, hovered: ReadonlySet<string>) {
     // Start the flash on the first frame that displays it, even after a slow XR frame.
     const now = performance.now();
     for (const [region, until] of this.flashes) {
       if (until === null) this.flashes.set(region, now + PRESS_FLASH_MS);
     }
-    const key = JSON.stringify([shifted, mode, busy, [...hovered], ...this.flashes.keys()]);
+    const key = JSON.stringify([shifted, mode, busy, field, [...hovered], ...this.flashes.keys()]);
     if (key === this.drawn) return;
     this.drawn = key;
     this.glass();
@@ -64,14 +65,16 @@ export class TerminalKeyboard extends PanelSurface {
       if (!disabled) this.regions.push({ id, x0: x, y0: y, x1: x + w, y1: y + h });
     };
     const width = this.width - 2 * PAD;
-    const tools = [['Previous cmd', 'prev'], ['Next cmd', 'next'], ['Output ▲', 'older'], ['Output ▼', 'newer']];
-    tools.forEach(([text, id], i) => paint(text, id, PAD + i * width / tools.length, PAD, width / tools.length, 40));
+    const tools = field ? [['Filter', 'filter'], ['Path', 'path'], ['Clear', 'clear'], ['/', 'char:/']]
+      : [['Previous cmd', 'prev'], ['Next cmd', 'next'], ['Output ▲', 'older'], ['Output ▼', 'newer']];
+    tools.forEach(([text, id], i) => paint(text, id, PAD + i * width / tools.length, PAD, width / tools.length, 40, id === field));
 
     const y = PAD + 46;
     const right = PAD + LETTER_WIDTH;
     const rail = width - LETTER_WIDTH;
     paint('⌫', 'erase', right, y, rail, KEY);
-    paint(busy ? 'Running…' : '↵ Return', 'run', right, y + KEY, rail, (mode === 'hex' ? 4 : 3) * KEY, true, busy);
+    const enter = field ? field === 'path' ? 'Open' : 'Done' : busy ? 'Running…' : '↵ Return';
+    paint(enter, 'run', right, y + KEY, rail, (mode === 'hex' ? 4 : 3) * KEY, true, busy);
 
     if (mode === 'hex') {
       const side = 112;

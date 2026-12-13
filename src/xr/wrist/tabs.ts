@@ -5,12 +5,14 @@ import { hex } from '../../types';
 import type { Row } from './screen';
 import type { WristDevelopment } from './development';
 import { terminal, type WristTerminal } from './terminal';
+import { files, type WristFiles } from './files';
 
 export type WristView = 'city' | 'street' | 'constellation' | 'core' | 'room' | 'map' | 'previous';
 export type HeadsetMode = 'vr' | 'mr';
 
 /** What WristOS can ask the app to do. */
 export interface WristApp {
+  pick(): void;
   /** open a function in the current view (city: select + fly; core: open its core; …), optionally at a call site */
   openFn(fi: number, site?: number): void;
   /** go to an address, wherever we are */
@@ -44,6 +46,7 @@ export interface WristCtx {
   model: Model | null;
   ready: boolean;
   terminal: WristTerminal;
+  files?: WristFiles;
   file: string;
   sel: number | null;
   seek: number | null;
@@ -294,4 +297,4 @@ const help: Tab = {
   },
 };
 
-export const TABS: Tab[] = [views, headset, status, selection, nav, help, terminal, clippy];
+export const TABS: Tab[] = [views, headset, files, status, selection, nav, help, terminal, clippy];

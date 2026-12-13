@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { WristDevelopment } from './wrist/development';
 import { WristTerminal } from './wrist/terminal';
+import { WristFiles } from './wrist/files';
+import type { FilePicker } from '../ui/picker';
 import { HandTouch } from './touch';
 import type { World, Pick } from '../scene/world';
 import { globals } from '../shaders/common';
@@ -53,6 +55,7 @@ const THUMB_TURN = THREE.MathUtils.degToRad(26);
 const THUMB_TURN_TIME = 0.30;
 
 export interface XRAppHooks extends WristApp {
+  sessionChanged(): void;
   /** run a desktop shortcut (same path as the keyboard) */
   key(k: string): void;
   status(): { sel: number | null; seek: number | null; depth: number; ready: boolean };
@@ -166,6 +169,7 @@ function dotMesh() {
 // -------------------------------------------------------------------- XR mode
 export class XRMode {
   readonly terminal = new WristTerminal((command, write, cols) => this.app.command(command, write, cols));
+  private files?: WristFiles;
   private readonly streetGesture = new StreetGesture();
   private readonly swim = new Swim();
   private readonly crawl = new Crawl();
@@ -470,6 +474,8 @@ export class XRMode {
     this.tip.mesh.visible = false;
     this.clippy.hide();
     this.os.hide();
+    this.files = undefined;
+    this.app.sessionChanged();
     this.typing = false;
     this.os.setKeypad(null);
     this.armContact = false;
@@ -652,6 +658,8 @@ export class XRMode {
         const cam = this.engine.camera;
         this.place(cam.position.clone(), yawOf(cam.quaternion));
       }
+      // Place any pending picker relative to the first tracked head pose.
+      this.app.sessionChanged();
     }
     if (this.world.view !== this.lastView) {
       const crossing = this.world.rig.mode === 'walk' &&
@@ -779,6 +787,18 @@ export class XRMode {
     this.toggleWrist();
     this.pulse(this.hands.indexOf(right), 0.25, 16);
     return true;
+  }
+
+  showFiles(picker: FilePicker) {
+    this.files = new WristFiles(picker);
+    this.os.setTab(this.os.tabIndex('FILES'));
+    if (!this.os.visible && !this.needsPlace) this.toggleWrist();
+  }
+
+  closeFiles() {
+    this.files = undefined;
+    this.os.hide();
+    this.os.setTab(0);
   }
 
   private toggleWrist() {
@@ -1807,6 +1827,7 @@ export class XRMode {
       model: w.model,
       ready: st.ready,
       terminal: this.terminal,
+      files: this.files,
       file: w.info?.path?.split('/').pop() ?? '',
       sel: st.sel,
       seek: st.seek,

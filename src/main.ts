@@ -18,7 +18,7 @@ import { Hud, VIEW_SHORTCUTS, type ViewShortcut } from './ui/hud';
 import { Clippy } from './ui/clippy';
 import type { ClippyHost } from './ui/clippy-tools';
 import { Shell } from './ui/terminal';
-import { showPicker } from './ui/picker';
+import { FilePicker, showPicker } from './ui/picker';
 import { Inspector } from './ui/inspector';
 import { Palette, rankItems, type PaletteItem } from './ui/palette';
 import { Minimap } from './ui/minimap';
@@ -114,6 +114,9 @@ class App {
   private hintedTower: Tower | null = null;
   private version = '';
   private home?: string;
+  private jackIn?: () => void;
+  private picker?: FilePicker;
+  private closePicker?: (animate?: boolean) => void;
   private plans = new Map<number, InteriorPlan>();
   private pendingRoomPlans = new Map<number, Promise<InteriorPlan | null>>();
   private roomSummaries = new Map<number, Promise<string>>();
@@ -142,6 +145,11 @@ class App {
       command: (command, write, cols) => this.dispatch(command, write, cols),
       clippy: () => this.clippy ?? null,
       live: () => this.live && this.liveSource ? { world: this.live, source: this.liveSource } : null,
+      sessionChanged: () => {
+        if (this.world.engine.presenting && this.jackIn) this.jackIn();
+        else if (this.picker) this.presentPicker();
+      },
+      pick: () => this.pick(),
       // WristOS
       openFn: (fi, site) => this.openFn(fi, site),
       goto: (addr) => this.goto(addr),
@@ -161,14 +169,15 @@ class App {
       changeView: (view) => this.changeWristView(view),
     });
     window.addEventListener('keydown', event => {
-      if (!event.isTrusted || !this.ready || !this.world.engine.presenting || !this.xr.os.visible || !this.xr.os.inTerminalTab || !this.xr.terminal.key(event)) return;
+      if (!event.isTrusted || !this.world.engine.presenting || !this.xr.os.textInput?.key(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, true);
     window.addEventListener('paste', event => {
-      if (!this.ready || !this.world.engine.presenting || !this.xr.os.visible || !this.xr.os.inTerminalTab) return;
+      const input = this.world.engine.presenting && this.xr.os.textInput;
+      if (!input) return;
       const text = event.clipboardData?.getData('text/plain');
-      if (text) { this.xr.terminal.insert(text); event.preventDefault(); }
+      if (text) { input.insert(text); event.preventDefault(); }
     });
     if (this.liveSource) {
       window.addEventListener('keydown', event => {
@@ -186,6 +195,16 @@ class App {
   }
 
   // =================================================================== boot
+  /** Entering a headset from the landing page also starts the app. */
+  private bindStart(button: HTMLButtonElement, start: () => void) {
+    this.jackIn = button.onclick = () => {
+      button.disabled = true;
+      this.jackIn = undefined;
+      start();
+    };
+    if (this.world.engine.presenting) this.jackIn();
+  }
+
   async boot() {
     const params = new URLSearchParams(location.search);
     const native = nativeConfig();
@@ -222,12 +241,12 @@ class App {
       this.mountHud();
       const go = h('button', { class: 'jack', style: 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)' }, 'JACK IN');
       this.ui.append(go);
-      go.onclick = async () => {
+      this.bindStart(go, async () => {
         go.remove();
         await audio.start();
         audio.setMood('loading');
         this.openBinary(direct);
-      };
+      });
       if (params.has('auto')) go.click();
       return;
     }
@@ -240,10 +259,15 @@ class App {
       (btn as HTMLButtonElement).disabled = true;
     }
     this.ui.append(boot);
-    btn.onclick = async () => {
+    if (!st.ok) return;
+    this.bindStart(btn, async () => {
       await audio.start();
       audio.boot();
       audio.setMood('idle');
+      if (this.world.engine.presenting) {
+        boot.remove();
+        return this.pick();
+      }
       this.world.engine.glitch(0.9, 1.2);
       this.world.engine.flash(0.4, 1.4);
       boot.classList.add('out');
@@ -253,7 +277,7 @@ class App {
       this.world.engine.controls.autoRotate = true;
       this.world.engine.controls.autoRotateSpeed = 0.2;
       this.pick();
-    };
+    });
   }
 
   private mountHud() {
@@ -341,9 +365,31 @@ class App {
   async pick() {
     if (nativeConfig()) { await nativeRequest('pick'); return; }
     this.mountHud();
-    this.hud.setView('SELECT TARGET');
-    const path = await showPicker(this.ui, { version: this.version, home: this.home });
-    this.openBinary(path);
+    if (!this.picker) {
+      const picker = new FilePicker(this.home ?? '/root', path => {
+        if (this.picker !== picker) return;
+        this.picker = undefined;
+        this.closePicker?.(true);
+        this.closePicker = undefined;
+        if (this.world.engine.presenting) this.xr.closeFiles();
+        audio.confirm();
+        void this.openBinary(path);
+      });
+      this.picker = picker;
+      void picker.load('/usr/bin');
+    }
+    this.presentPicker();
+  }
+
+  private presentPicker() {
+    if (!this.picker) return;
+    this.closePicker?.();
+    this.closePicker = undefined;
+    if (this.world.engine.presenting) this.xr.showFiles(this.picker);
+    else {
+      this.hud.setView('SELECT TARGET');
+      this.closePicker = showPicker(this.ui, this.picker, this.version);
+    }
   }
 
   async openBinary(path: string) {
@@ -1743,6 +1789,7 @@ class App {
   }
 
   private onKey(e: KeyboardEvent) {
+    if (this.closePicker) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       e.stopPropagation();

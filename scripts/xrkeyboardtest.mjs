@@ -15,6 +15,7 @@ try {
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript({ content: readFileSync(new URL('./xrmock.js', import.meta.url), 'utf8') });
   await page.route('**/api/r2', route => route.fulfill({ json: { ok: true } }));
+  await page.route('**/api/ls?*', route => route.fulfill({ json: { path: '/usr/bin', entries: [] } }));
   await page.goto(server.resolvedUrls.local[0]);
   await page.evaluate(() => __r3.xr.enter('vr'));
   await page.waitForFunction(() => __xr.frames > 4);
