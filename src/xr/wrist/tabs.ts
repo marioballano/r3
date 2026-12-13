@@ -25,6 +25,7 @@ export interface WristCtx {
   view: 'city' | 'constellation' | 'function' | 'interior';
   /** world scale label (LIFE SIZE, GIANT ×12, TABLETOP) */
   scale: string;
+  motion?: string;
   walking: boolean;
   inside: boolean;
   room: { fi: number; floor: number; entry: boolean; addr: number; zeroGravity: boolean } | null;
@@ -83,7 +84,7 @@ const status: Tab = {
     else if (m && fi !== null) head.push({ text: fnLine(m, fi), style: 'body' });
     const at = c.room ? c.room.addr : c.seek;
     if (at !== null) head.push({ text: `@${hex(at)}`, style: 'addr' });
-    head.push({ text: c.walking ? 'ON FOOT' : c.scale, style: 'group' });
+    head.push({ text: c.motion ?? (c.walking ? 'ON FOOT' : c.scale), style: 'group' });
     if (fi === null && !c.walking) head.push({ text: 'Point and pinch or pull the trigger', style: 'dim' });
     const items: Entry[] = c.ready ? [
       c.walking && !c.inside ? { text: 'City overview', act: () => c.app.city() }
@@ -209,7 +210,7 @@ const help: Tab = {
       head: [
         { text: 'HANDS', style: 'group' },
         { text: 'Point and pinch index to thumb to select', style: 'dim' },
-        { text: 'Swim: pinch thumbs to middle fingers', style: 'dim' },
+        { text: 'Swim: close both hands or use middle pinches', style: 'dim' },
         { text: 'Pull back to go forward · push forward to back up', style: 'dim' },
         { text: 'Push down to rise · sweep up to sink', style: 'dim' },
         { text: 'Pull one arm as the other reaches to turn', style: 'dim' },

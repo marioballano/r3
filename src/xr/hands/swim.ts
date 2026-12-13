@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
-const MAX_DELTA = 0.13;
-const DEADZONE = 0.10;
+const MAX_HAND_SPEED = 4;
+const DEADZONE = 0.075;
 const FULL_STROKE_SPEED = 1.15;
 const TURN_DEADZONE = 0.18;
 const FULL_TURN_SPEED = 2.2;
@@ -41,7 +41,8 @@ export class Swim {
     this.lastRight.copy(right);
     const wasActive = this.active;
     this.active = true;
-    if (!wasActive || dt > 0.08 || this.leftDelta.lengthSq() > MAX_DELTA ** 2 || this.rightDelta.lengthSq() > MAX_DELTA ** 2) {
+    const maxDeltaSq = Math.max(0.09, MAX_HAND_SPEED * dt) ** 2;
+    if (!wasActive || this.leftDelta.lengthSq() > maxDeltaSq || this.rightDelta.lengthSq() > maxDeltaSq) {
       this.turn = 0;
       return this.velocity;
     }
@@ -57,8 +58,10 @@ export class Swim {
 
     if (planar) this.leftDelta.y = this.rightDelta.y = 0;
     this.velocity.addVectors(this.leftDelta, this.rightDelta).normalize();
-    // Outward/inward sweeps cancel laterally. Only the motion shared by both hands propels you.
-    const sharedSpeed = Math.min(this.leftDelta.dot(this.velocity), this.rightDelta.dot(this.velocity)) / dt;
+    // Let one arm lead slightly. A deliberate opposed stroke can turn without propelling the rig.
+    const leftSpeed = this.leftDelta.dot(this.velocity) / dt;
+    const rightSpeed = this.rightDelta.dot(this.velocity) / dt;
+    const sharedSpeed = Math.min(leftSpeed, rightSpeed) < -DEADZONE ? 0 : (leftSpeed + rightSpeed) * 0.5;
     const power = THREE.MathUtils.clamp((sharedSpeed - DEADZONE) / (FULL_STROKE_SPEED - DEADZONE), 0, 1);
     return this.velocity.multiplyScalar(power);
   }

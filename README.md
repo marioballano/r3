@@ -244,17 +244,17 @@ face buttons.
 |---|---|
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
-| Pinch each thumb to its middle finger, then pull both hands back or push both forward | Swim forward or backward. |
+| Make two loose fists or pinch each thumb to its middle finger, then pull back or push forward | Swim forward or backward. |
 | Push both hands down or sweep both up | Rise or sink. Push down firmly to lift off from the floor. |
 | Sweep both hands together to either side | Swim sideways in the opposite direction. |
 | Sweep one hand back while the other reaches forward | Turn toward the hand you pull back. |
 | Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
 | Touch a building, wall or Clippy | Get a visual and audio response. Touch Clippy to talk or send the question. |
 
-Hold both pinches through the stroke. Open either pinch to reset your hands for the next stroke without
+Keep both hands closed through the stroke. Open either hand to reset for the next stroke without
 swimming back. You can lift off in streets and rooms, pass over roofs in the city, and sink back to the floor.
 Room ceilings cap your rise, and corridors keep you on the passage floor. On foot, **STATUS** offers a way
-back to the street or city overview.
+back to the street or city overview. An audio cue and **SWIM ACTIVE** on **STATUS** confirm both hands are engaged.
 
 ### WristOS
 

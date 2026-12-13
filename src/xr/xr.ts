@@ -11,6 +11,7 @@ import { TextPanel } from './panel';
 import { Gloves } from './hands/gloves';
 import { StreetGesture } from './hands/streetGesture';
 import { Swim } from './hands/swim';
+import { closedHand, fingerPinch } from './hands/grasp';
 import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
 import type { ClippyVR } from '../ui/clippy';
@@ -745,21 +746,28 @@ export class XRMode {
     const hand = this.hands.find(h => h.source?.handedness === side);
     if (!hand?.source) return;
     if (!hand.source.hand) return hand.grip.visible && hand.source.gamepad?.buttons[1]?.pressed ? hand.grip.position : undefined;
-    const { wrist, 'thumb-tip': thumb, 'middle-finger-tip': middle } = hand.tracked.joints;
-    hand.swimPinch = !!(hand.tracked.visible && wrist?.visible && thumb?.visible && middle?.visible &&
-      thumb.position.distanceToSquared(middle.position) <= (hand.swimPinch ? 0.043 : 0.026) ** 2);
+    const { wrist } = hand.tracked.joints;
+    hand.swimPinch = !!wrist?.visible &&
+      (closedHand(hand.tracked, hand.swimPinch) || fingerPinch(hand.tracked, 'middle', hand.swimPinch));
     if (hand.swimPinch) return wrist?.position;
   }
 
   private swimTarget(dt: number, speed: number, planar: boolean) {
     const w = this.world;
-    const blocked = this.blink || this.follow || this.clippy.grabbedBy !== null || w.transitioning || w.rig.flying || w.rig.walkBlocked || w.roomMap
-      || (!this.swim.active && (this.os.hovering || this.clippy.hovering));
+    const blocked = this.clippy.grabbedBy !== null || w.transitioning || w.rig.walkBlocked || w.roomMap
+      || (w.rig.mode === 'walk' && (this.blink || this.follow || w.rig.flying));
     if (blocked) {
       this.swim.reset();
       return this.swim.velocity;
     }
+    const wasActive = this.swim.active;
     const velocity = this.swim.update(dt, this.swimWrist('left'), this.swimWrist('right'), planar);
+    if (this.swim.active && !wasActive) audio.blip(510, 0.055, 'triangle', 0.07);
+    if (this.swim.active && (velocity.lengthSq() > 0 || Math.abs(this.swim.turn) > 0.005) && (this.follow || w.rig.flying)) {
+      w.rig.stop();
+      this.follow = false;
+      this.blink = null;
+    }
     if (Math.abs(this.turnRate) <= 0.002 && Math.abs(this.swim.turn) > 0.005) {
       this.place(this.headWorld(), this.headYaw() + this.swim.turn * SWIM_TURN_RATE * dt);
     }
@@ -986,7 +994,7 @@ export class XRMode {
   }
 
   private routePointer(hand: Hand | undefined) {
-    const ray = hand?.aiming ? hand.aim : null;
+    const ray = hand?.aiming && !this.swim.active ? hand.aim : null;
     const onWrist = this.os.ray(ray);
     const onClippy = this.clippy.ray(onWrist ? null : ray);
     if (onClippy && onClippy !== this.clippyHover) this.pulse(this.active, 0.1, 10);
@@ -1037,7 +1045,7 @@ export class XRMode {
     const hit = this.os.rayPoint ?? this.clippy.rayPoint ?? door?.point ?? this.world.hitPoint;
     const pick = this.world.hovered;
     this.hands.forEach((h, i) => {
-      h.laser.visible = h.aiming && !this.follow;
+      h.laser.visible = h.aiming && !this.follow && !this.swim.active;
       h.dot.visible = false;
       if (!h.laser.visible) return;
       const on = i === this.active;
@@ -1116,6 +1124,7 @@ export class XRMode {
     return {
       view: w.view,
       scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
+      motion: this.swim.active ? 'SWIM ACTIVE' : undefined,
       walking,
       inside,
       room: room ? { fi: room.plan.fi, floor: room.floor, entry: room.block === room.plan.entry, addr: room.block.addr, zeroGravity: !!room.zeroGravity } : null,
