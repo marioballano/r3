@@ -36,7 +36,6 @@ try {
     stop();
     if (!samples.some(([s]) => s < scale && s > 1) || samples.some(([, y, blink]) => blink || Math.abs(y - yaw) > 0.001))
       throw new Error('street descent changed heading or skipped intermediate scales');
-    window.__walkFn = fn;
   })()`);
   await page.waitForFunction('!__r3.xr.follow && __r3.world.entranceVista');
   await page.evaluate(`(async () => {
@@ -45,8 +44,40 @@ try {
     xr.before(1 / 60);
     if (xr.S !== 1 || Math.abs(xr.rig.position.y) > 0.001 || landed.distanceTo(xr.headWorld()) > 0.001)
       throw new Error('street landing jumped on first step');
-    await a.openRoom(__walkFn, undefined, 'quick');
+    const w = a.world, room = w.entranceVista.room, parent = room.group.parent;
+    const corridor = w.roomCorridors.get(room.exits[0])?.route;
+    if (!corridor?.group.visible) throw new Error('missing corridor in street view');
+    const door = room.doorwayPosition(room.exits.at(-1));
+    const start = landed.clone().setX(door.x + 0.7);
+    w.rig.place(start, door.clone().setX(start.x));
+    const place = w.rig.place;
+    let jumps = 0;
+    w.rig.place = () => jumps++;
+    for (const entering of [true, false, true]) {
+      __xr.stick('left', 0, entering ? -1 : 1);
+      let crossed = false;
+      for (let i = 0; i < 165; i++) {
+        const previous = xr.headWorld();
+        xr.before(1 / 60);
+        const eye = xr.headWorld();
+        if (w.inPassage || jumps || xr.blink || previous.distanceTo(eye) > 0.085 || Math.abs(xr.headYaw()) > 0.001)
+          throw new Error('street crossing jumped ' + JSON.stringify({i, entering, previous, eye, yaw: xr.headYaw(), jumps, blink: xr.blink, passage: w.inPassage}));
+        await Promise.resolve();
+        if (w.rig.walkBlocked || a.busy) await new Promise(resolve => setTimeout(resolve, 5));
+        if ((w.room ?? w.entranceVista?.room) !== room || room.group.parent !== parent ||
+            w.roomCorridors.get(room.exits[0])?.route !== corridor) throw new Error('room or exit rebuilt');
+        if (entering ? eye.z < door.z - 0.55 : eye.z > door.z + 0.55) {
+          crossed = true;
+          break;
+        }
+      }
+      __xr.stick('left', 0, 0);
+      if (!crossed || !!w.room !== entering || !!w.streetSightline !== entering)
+        throw new Error('could not walk through arch, entering=' + entering + ', eye=' + xr.headWorld().toArray());
+    }
+    w.rig.place = place;
   })()`);
+  console.log('Street descent and continuous entry, exit and re-entry passed');
   const walk = async (label: string, side: string, offset: number) => {
     const result = await page.evaluate<{ corridor: boolean; expected: number; actual: number; inPassage: boolean }>(`(async () => {
       const {world: w, xr} = __r3, room = w.room;
@@ -59,6 +90,7 @@ try {
       w.rig.place(start, target.clone().setX(start.x));
       const expected = door.destination?.block.addr;
       const input = y => {
+        if ('${side}' === 'crawl') return;
         if ('${side}' !== 'hand') return __xr.stick('${side}', 0, y);
         const h = xr.hands.find(h => h.source.handedness === 'right');
         if (y) for (let i = 0; i < 15; i++) xr.before(1 / 60);
@@ -70,7 +102,17 @@ try {
       let corridor = false;
       let blockedCast = false;
       input(-1);
-      for (let i = 0; i < 720 && w.room === room; i++) {
+      for (let i = 0; i < 1440 && w.room === room; i++) {
+        if ('${side}' === 'crawl') {
+          for (const h of xr.hands) {
+            const z = -0.32 + (h.source.handedness === 'left' ? 1 : -1) * 0.13 * Math.sin(i * 0.15);
+            const delta = z - h.source.hand.get('wrist').pose[2];
+            for (const [name, space] of h.source.hand) {
+              space.pose[2] += delta;
+              h.tracked.joints[name].position.fromArray(space.pose);
+            }
+          }
+        }
         xr.before(1 / 60);
         corridor ||= w.inCorridor;
         if (w.inCorridor && xr.teleport.root.visible && !xr.teleport.valid) blockedCast = true;
@@ -87,10 +129,26 @@ try {
     assert.ok(!result.inPassage);
     await page.waitForFunction('!__r3.busy');
   };
-  await walk('TRUE', 'left', -0.7);
+  await walk('TRUE', 'left', -0.94);
   await walk('BACK', 'left', 0);
-  await walk('FALSE', 'right', 0.7);
-  await walk('BACK', 'right', 0);
+  await walk('FALSE', 'right', 0.94);
+  await walk('BACK', 'right', -0.88);
+  const frame = await page.evaluate<number>(`(() => {
+    for (const side of ['left', 'right']) {
+      const x = side === 'left' ? -0.2 : 0.2;
+      __xr.track(side, {
+        wrist: [x, 1.3, -0.32], 'thumb-tip': [x * 0.6, 1.3, -0.4],
+        'index-finger-phalanx-proximal': [x, 1.3, -0.40],
+        'index-finger-tip': [x, 1.3, -0.48],
+        'middle-finger-phalanx-proximal': [x, 1.3, -0.40],
+        'middle-finger-tip': [x, 1.3, -0.48], 'ring-finger-tip': [x, 1.3, -0.48]
+      });
+    }
+    return __xr.frames;
+  })()`);
+  await page.waitForFunction('__xr.frames > ' + (frame + 3));
+  await walk('FALSE', 'crawl', -0.89);
+  await walk('BACK', 'crawl', 0.89);
   await page.evaluate(`__xr.track('right', {
     wrist: [0.2, 1.25, -0.3],
     'thumb-tip': [0.18, 1.25, -0.39],

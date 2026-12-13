@@ -264,7 +264,13 @@ export class WalkPassage {
     const offset = new THREE.Vector3(pos.x - center.x, 0, pos.z - center.z);
     const forward = endpoint ? Math.min(0, offset.dot(endpoint.outward)) : 0;
     if (endpoint) offset.addScaledVector(endpoint.outward, -forward);
-    const width = this.style.corridorWidth / 2 - WALK_RADIUS;
+    // Use the rendered shell at this point, including its narrower mouth and rounded shoulders.
+    const distance = Math.min(this.travelled, this.length - this.travelled);
+    const door = this.travelled <= this.length / 2 ? this.start : this.end;
+    const { halfWidth, height, curve } = shellSection(distance, this.length, door, this.style);
+    const rise = pos.y - center.y + EYE_HEIGHT;
+    const arc = curve ? THREE.MathUtils.clamp((rise - height + curve) / curve, 0, 1) : 0;
+    const width = Math.max(0.06, halfWidth * Math.sqrt(1 - arc * arc) - WALK_RADIUS);
     if (offset.lengthSq() > width * width) offset.setLength(width);
     if (endpoint) offset.addScaledVector(endpoint.outward, forward);
     pos.x = center.x + offset.x;

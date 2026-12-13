@@ -225,6 +225,7 @@ export class XRMode {
   /** walk mode: last frame's eye, so stick and physical head motion both go through the walk collisions */
   private lastEye: THREE.Vector3 | null = null;
   private swimLift = 0;
+  private movingThroughDoor = 0;
   private corridorFacing = 0;
   private bar: HTMLElement | null = null;
   private clippyHover: 'body' | 'bubble' | null = null;
@@ -587,6 +588,7 @@ export class XRMode {
   // ------------------------------------------------------------------ frame
   private before(dt: number) {
     this.frame++;
+    this.movingThroughDoor = Math.max(0, this.movingThroughDoor - dt);
     this.readHead();
     this.poseHands(dt);
     if (this.needsPlace) {
@@ -598,8 +600,10 @@ export class XRMode {
       }
     }
     if (this.world.view !== this.lastView) {
+      const crossing = this.world.rig.mode === 'walk' &&
+        ((this.lastView === 'city' && this.world.view === 'interior') || (this.lastView === 'interior' && this.world.view === 'city'));
       this.lastView = this.world.view;
-      this.scenePinch = null;
+      if (!crossing) this.scenePinch = null;
       if (this.world.rig.mode !== 'walk' || !this.thumbstick.contact) this.cancelThumbstick();
       if (this.scaleMode === 'table') this.placeTable();
     }
@@ -803,7 +807,12 @@ export class XRMode {
         const tips = tracked ? FINGERTIPS : FINGERTIPS.slice(0, 1);
         for (const finger of tips) {
           if (!this.gloves.jointWorld(hand.mount, finger, TIP)) continue;
-          hit = this.clippy.touch(TIP, this.S * 0.014, clippy, !tracked) ?? this.world.xrTouch(TIP, radius);
+          hit = this.clippy.touch(TIP, this.S * 0.014, clippy, !tracked);
+          if (!hit) {
+            hit = this.world.xrTouch(TIP, radius);
+            // Keep the touch latched until withdrawal, without shortcutting a walk through the door.
+            if (hit?.use && this.world.rig.mode === 'walk' && this.movingThroughDoor > 0) hit.use = undefined;
+          }
           if (hit) break;
         }
       }
@@ -1221,10 +1230,8 @@ export class XRMode {
   /** Follow bends with the travel input, never rotate the headset for the user. */
   private guideCorridor(motion: THREE.Vector3) {
     const speed = motion.length();
-    if (speed < 1e-5) {
-      this.corridorFacing = 0;
-      return;
-    }
+    // A recovery between hand pulls must keep the same direction through a bend.
+    if (speed < 1e-5) return;
     const wr = this.world.rig;
     const eye = this.headWorld();
     const forward = wr.walkHeading(eye, 1)?.setY(0).normalize();
@@ -1303,6 +1310,7 @@ export class XRMode {
     const eye = this.headWorld();
     if (this.lastEye && !busy) {
       const d = eye.clone().sub(this.lastEye);
+      if (Math.hypot(d.x, d.z) > dt * 0.12) this.movingThroughDoor = 0.22;
       const steps = Math.ceil(d.length() / WALK_STEP);
       // more than a few metres in a frame is a teleport, not a step
       if (steps > 0 && steps <= 40) {

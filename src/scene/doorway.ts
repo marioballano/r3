@@ -15,6 +15,18 @@ export function archHalfWidthAt(y: number, halfWidth: number, height: number) {
   return Math.sqrt(halfWidth * halfWidth - rise * rise);
 }
 
+/** Slide a shoulder brushing the trim into the opening, proportional to forward travel.
+ * Once the viewer straddles the wall, a sideways step slides along the jamb. */
+export function guideOpening(across: number, advance: number, width: number, radius: number, straddling = false) {
+  if (width <= 0) return { across, clear: false };
+  const limit = Math.max(0.06, width - radius);
+  const offset = Math.abs(across);
+  if (straddling) return { across: THREE.MathUtils.clamp(across, -limit, limit), clear: true };
+  if (offset > width + 0.12) return { across, clear: false };
+  const slide = Math.min(Math.max(0, offset - limit * 0.5), Math.max(0, advance) * 0.8);
+  return { across: across - Math.sign(across) * slide, clear: offset - slide <= limit + 1e-5 };
+}
+
 export function doorFrameGeometry({ halfWidth, height, arched }: DoorOpening) {
   const spring = height - halfWidth;
   const outer = halfWidth + 0.08;

@@ -4,7 +4,7 @@ import type { Model } from '../model';
 import { hex, type Block, type FnGraph } from '../types';
 import { EDGE_COLORS, opColor } from './funcview';
 import { textTexture } from './labels';
-import { doorFrameGeometry, archHalfWidthAt, STREET_ARCH, wallAboveArch, type DoorOpening } from './doorway';
+import { doorFrameGeometry, archHalfWidthAt, guideOpening, STREET_ARCH, wallAboveArch, type DoorOpening } from './doorway';
 import { addByteRain } from './byterain';
 import defaultRooms from '../world/rooms.world';
 import type { RoomRecipe } from '../live/recipe';
@@ -667,6 +667,7 @@ export class BlockRoom {
     let x = eye.x - origin.x;
     let z = eye.z - origin.z;
     const y = eye.y - origin.y;
+    let inArch = false;
     const exit = this.exits.find((e) => {
       const dx = x - e.x;
       const dz = z - e.z;
@@ -679,21 +680,22 @@ export class BlockRoom {
       const localY = y - e.y + EYE_HEIGHT;
       const widthAtY = e.opening.arched ? archHalfWidthAt(localY, halfWidth, height) : halfWidth;
       const fits = this.zeroGravity ? Math.abs(y - e.y) < 0.98 : e.slide || localY < height;
-      if (!fits || Math.abs(across) >= widthAtY) return false;
-      // The visible ramp extends almost a metre into the room. When walking down
-      // it, guide the shoulders past the jamb instead of hitting an invisible wall.
-      if (from && !this.zeroGravity && !e.slide) {
-        const advance = (eye.x - from.x) * e.nx + (eye.z - from.z) * e.nz;
-        if (advance > 0) {
-          const correction = Math.min(Math.abs(across), advance * 0.55) * Math.sign(across);
-          if (e.nx) z -= correction;
-          else x -= correction;
-          return distance <= reach + 1e-5;
-        }
+      if (!fits) return false;
+      const street = !e.edge && !e.destination && this.block === this.plan.entry;
+      if (e.slide || (this.zeroGravity && !street) || !from) {
+        return distance <= reach && Math.abs(across) < widthAtY - WALK_RADIUS;
       }
-      return distance <= reach && Math.abs(across) < widthAtY - WALK_RADIUS;
+      const advance = (eye.x - from.x) * e.nx + (eye.z - from.z) * e.nz;
+      const straddling = street && distance + advance < WALK_RADIUS - 1e-5;
+      const guide = guideOpening(across, advance, widthAtY, WALK_RADIUS, straddling);
+      if (e.nx) z += guide.across - across;
+      else x += guide.across - across;
+      if (!guide.clear) return false;
+      // The street shares this floor. Only change the active block at the actual plane.
+      if (street) inArch = distance <= WALK_RADIUS + 0.04;
+      return advance > 0 && distance <= (street ? 0 : reach + 1e-5);
     });
-    if (this.zeroGravity) {
+    if (this.zeroGravity && !inArch) {
       const point = new THREE.Vector3(x, y - EYE_HEIGHT, z);
       const radius = this.halfDepth - WALK_RADIUS;
       if (point.lengthSq() > radius * radius) point.setLength(radius);
@@ -701,7 +703,7 @@ export class BlockRoom {
       return exit;
     }
     x = THREE.MathUtils.clamp(x, WALK_RADIUS - this.halfWidth, this.halfWidth - WALK_RADIUS);
-    z = THREE.MathUtils.clamp(z, WALK_RADIUS - this.halfDepth, this.halfDepth - WALK_RADIUS);
+    z = THREE.MathUtils.clamp(z, WALK_RADIUS - this.halfDepth, inArch ? this.halfDepth : this.halfDepth - WALK_RADIUS);
     if (this.condition) {
       const d = Math.hypot(x, z);
       if (d > 0 && d < 0.92) {

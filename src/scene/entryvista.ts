@@ -102,23 +102,14 @@ export class PassageRoomView {
 
 /** Clip the live room against the street doorway while the viewer is outside. */
 export class EntranceVista {
-  private sightline: DoorSightline;
+  readonly sightline: DoorSightline;
   private unclip: () => void;
-  private surround: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 
   constructor(readonly room: BlockRoom) {
     const exit = room.exits.at(-1)!;
     exit.frame.visible = false;
     const { x, z } = room.doorwayPosition(exit);
     this.sightline = new DoorSightline(new THREE.Vector3(x, 0, z), new THREE.Vector3(0, 0, -1), STREET_ARCH.halfWidth, STREET_ARCH.height, 0.01);
-    const { halfWidth, halfDepth, zeroGravity } = room;
-    this.surround = new THREE.Mesh(
-      zeroGravity ? new THREE.SphereGeometry(halfDepth + 0.08, 36, 24)
-        : new THREE.BoxGeometry(halfWidth * 2 + 0.1, 4.83, halfDepth * 2 + 0.1),
-      new THREE.MeshBasicMaterial({ color: 0x0d1324, side: THREE.BackSide }),
-    );
-    this.surround.position.y = zeroGravity ? 1.55 : 2.36;
-    room.group.add(this.surround);
     this.unclip = clipRoom(room, this.sightline);
   }
 
@@ -135,9 +126,6 @@ export class EntranceVista {
 
   release() {
     this.unclip();
-    this.room.group.remove(this.surround);
-    this.surround.geometry.dispose();
-    this.surround.material.dispose();
     this.room.exits.at(-1)!.frame.visible = true;
   }
 

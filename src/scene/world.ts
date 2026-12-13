@@ -23,7 +23,7 @@ import { streetPath } from './streetpath';
 import { BlockRoom, DEFAULT_ROOMS, EYE_HEIGHT, ROOM_ARCH, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
 import { DoorNames } from './doornames';
 import { LabelField } from './labels';
-import { doorFrameGeometry, archHalfWidthAt, STREET_ARCH, type DoorOpening } from './doorway';
+import { doorFrameGeometry, archHalfWidthAt, guideOpening, STREET_ARCH, type DoorOpening } from './doorway';
 import { DoorSightline, EntranceVista, FacadeStrings, PassageRoomView } from './entryvista';
 import { isDirectPassage, WalkPassage, type PassageEnd } from './passage';
 import { globals } from '../shaders/common';
@@ -172,9 +172,9 @@ export class World {
   private beforeWalk: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private mapReturn: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private doorway: Tower | RoomExit | null = null;
-  private roomCorridors = new Map<RoomExit, { route: WalkPassage; sightline: DoorSightline }>();
+  private roomCorridors = new Map<RoomExit, { route: WalkPassage; sightline: DoorSightline; throughStreet?: THREE.Plane[] }>();
   private passage: {
-    route: WalkPassage | null;
+    route: WalkPassage;
     landing?: BlockRoom;
     move: (p: THREE.Vector3) => { floor: number; arrived?: boolean };
     finish: (arrived: boolean) => void;
@@ -486,7 +486,8 @@ export class World {
   private clearEntranceVista() {
     const active = this.entranceVista;
     if (active) {
-      this.cityGroup.remove(active.room.group);
+      this.clearRoomCorridors();
+      active.room.group.removeFromParent();
       active.dispose();
       this.entranceVista = null;
     }
@@ -503,7 +504,7 @@ export class World {
     for (const tower of this.nearbyTowers(eye)) {
       const z = eye.z - tower.pos.z - tower.width / 2;
       const x = Math.abs(eye.x - tower.pos.x);
-      if (z < 0 || x > 3.5) continue;
+      if (z < -1e-5 || x > 3.5) continue;
       const distance = Math.hypot(z, x);
       if (distance < best) {
         nearest = tower;
@@ -515,7 +516,10 @@ export class World {
       this.previewedTower = nearest;
       if (nearest) this.ev.previewTower?.(nearest);
     }
-    this.entranceVista?.update(eye, t);
+    if (this.entranceVista) {
+      this.entranceVista.update(eye, t);
+      this.updateRoomCorridors(eye);
+    }
   }
 
   showEntranceVista(tower: Tower, plan: InteriorPlan, model: Model, readSummary: (addr: number) => Promise<string>) {
@@ -529,8 +533,16 @@ export class World {
     this.previewedTower = tower;
     const vista = new EntranceVista(room);
     this.entranceVista = vista;
-    this.cityGroup.add(vista.room.group);
+    // This is the live room, including its exits. Crossing the arch only changes clipping.
+    if (!room.group.parent) {
+      this.engine.scene.add(room.group);
+      this.addRoomCorridors(room);
+    }
+    for (const corridor of this.roomCorridors.values()) {
+      corridor.throughStreet = corridor.sightline.planes.concat(vista.sightline.planes);
+    }
     vista.update(this.engine.camera.position, this.engine.time);
+    this.updateRoomCorridors(this.engine.camera.position);
     this.city?.setOpenDoor(tower);
   }
 
@@ -609,11 +621,20 @@ export class World {
         const x = tower.pos.x;
         const z = tower.pos.z;
         const boundary = tower.width / 2 + WALK_RADIUS;
+        const face = z + tower.width / 2;
         const advance = from.z - pos.z;
-        if (advance > 0 && from.z >= z + boundary - 0.0001 && pos.z < z + boundary + 0.75
-          && Math.abs(pos.x - x) < archHalfWidthAt(pos.y, STREET_ARCH.halfWidth, STREET_ARCH.height)) {
-          pos.x += THREE.MathUtils.clamp(x - pos.x, -advance * 0.55, advance * 0.55);
-          if (pos.z < z + boundary) doorway = tower;
+        if (from.z >= face - 1e-5 && pos.z < z + boundary + 0.75 && Math.abs(from.x - x) < boundary) {
+          const width = archHalfWidthAt(pos.y, STREET_ARCH.halfWidth, STREET_ARCH.height);
+          const straddling = from.z < z + boundary - 1e-5 && Math.abs(from.x - x) < STREET_ARCH.halfWidth;
+          const guide = guideOpening(pos.x - x, advance, width, WALK_RADIUS, straddling);
+          pos.x = x + guide.across;
+          if (guide.clear) {
+            if (advance > 0 && pos.z <= face) {
+              pos.z = face;
+              doorway = tower;
+            }
+            continue;
+          }
         }
         if (Math.abs(pos.x - x) >= boundary || Math.abs(pos.z - z) >= boundary) continue;
         // Resolve against the side the player came from, so diagonal movement slides along it.
@@ -1598,7 +1619,7 @@ export class World {
     if (this.room) this.room.group.visible = view === 'interior';
     this.updateRoomCorridors(this.engine.camera.position);
     if (this.passage?.landing) this.passage.landing.group.visible = view === 'interior';
-    this.sky.mesh.visible = view !== 'interior' && !this.passthrough;
+    this.sky.mesh.visible = (view !== 'interior' || !!this.streetSightline) && !this.passthrough;
     this.engine.controls.maxPolarAngle = view === 'city' ? Math.PI * 0.495 : Math.PI;
     this.engine.controls.maxDistance = 2400;
     this.engine.camera.far = 9000;
@@ -1608,7 +1629,8 @@ export class World {
     this.rig.liftAxis.set(0, view === 'function' ? 0 : 1, view === 'function' ? 1 : 0);
     this.setFog(this.fogRadius);
     this.engine.setReadingView(view === 'interior' || this.roomMap);
-    this.setMood(view);
+    this.setMood(this.streetSightline ? 'city' : view);
+    if (this.streetSightline) this.sky.material.uniforms.uIntensity.value = 0.52;
   }
 
   cameraFrame() {
@@ -1720,30 +1742,27 @@ export class World {
   private updateRoomCorridors(eye: THREE.Vector3) {
     const active = this.passage?.route;
     const inPassage = active && (active.travelled > 0 || !active.beforeEntrance(eye));
-    for (const { route, sightline } of this.roomCorridors.values()) {
-      route.group.visible = this.view === 'interior' && (!inPassage || route === active);
+    for (const { route, sightline, throughStreet } of this.roomCorridors.values()) {
+      route.group.visible = (this.view === 'interior' || !!this.entranceVista) && (!inPassage || route === active);
       if (!route.group.visible) continue;
       // Doorways limit sightlines when several paths overlap outside the room.
       if (inPassage) route.setClipping(null);
       else {
         sightline.aim(eye);
-        route.setClipping(sightline.planes);
+        route.setClipping(this.entranceVista && throughStreet ? throughStreet : sightline.planes);
       }
     }
   }
 
   private async walkConnection(start: PassageEnd, end: PassageEnd, route: WalkPassage | null, landing?: BlockRoom) {
-    // The street and entry room share a doorway. Other connections use the room's existing corridor.
-    if (!route && !isDirectPassage(start, end)) return false;
+    if (!route) return isDirectPassage(start, end);
     const space = -this.engine.camera.position.clone().sub(start.eye).dot(start.outward);
-    route?.begin(space + 0.16);
-    const sourceView = route && this.room ? new PassageRoomView(this.room, start) : null;
-    const targetView = route && landing ? new PassageRoomView(landing, end) : null;
+    route.begin(space + 0.16);
+    const sourceView = this.room ? new PassageRoomView(this.room, start) : null;
+    const targetView = landing ? new PassageRoomView(landing, end) : null;
     const departure = this.cameraFrame();
-    if (route) {
-      sourceView?.update(departure.pos, true);
-      targetView?.update(departure.pos, false);
-    }
+    sourceView?.update(departure.pos, true);
+    targetView?.update(departure.pos, false);
     this.rig.walkBlocked = false;
     if (this.rig.zeroGravity) this.rig.walkFloor = this.engine.camera.position.y;
     this.rig.zeroGravity = false;
@@ -1753,23 +1772,18 @@ export class World {
         this.doorway = null;
         sourceView?.release();
         targetView?.release();
-        route?.begin(0);
+        route.begin(0);
         resolve(arrived);
       };
       this.passage = {
         route,
         landing,
         move: (p) => {
-          if (route) {
-            const result = route.move(p);
-            this.updateRoomCorridors(p);
-            sourceView?.update(p, route.travelled < 1);
-            targetView?.update(p, route.length - route.travelled < 1);
-            return result;
-          }
-          p.x = THREE.MathUtils.clamp(p.x, start.eye.x - 0.35, start.eye.x + 0.35);
-          const side = (p.z - start.eye.z) * start.outward.z;
-          return { floor: start.eye.y, arrived: Math.abs(side) > WALK_RADIUS + 0.02 ? side > 0 : undefined };
+          const result = route.move(p);
+          this.updateRoomCorridors(p);
+          sourceView?.update(p, route.travelled < 1);
+          targetView?.update(p, route.length - route.travelled < 1);
+          return result;
         },
         finish,
         cancel: () => {
@@ -1788,12 +1802,15 @@ export class World {
       if (this.entranceVista?.room === room) {
         this.entranceVista.release();
         this.entranceVista = null;
+        this.doorway = null;
+      } else {
+        this.clearEntranceVista();
+        this.clearRoom();
+        this.setStreetLayout(true);
+        this.addRoomCorridors(room);
+        if (!room.group.parent) this.engine.scene.add(room.group);
       }
-      this.clearRoom();
-      this.setStreetLayout(true);
       this.room = room;
-      this.addRoomCorridors(room);
-      this.engine.scene.add(room.group);
       this.showOnly('interior');
       this.rig.setMode('walk');
       this.rig.walkFloor = room.floorY + EYE_HEIGHT;
@@ -1817,7 +1834,7 @@ export class World {
     const start = source && exit ? this.roomEnd(source, exit) : tower && this.streetEnd(tower);
     if (!start) { room.dispose(); return; }
     const end = this.roomEnd(room, arrival?.doorway ?? room.exits.at(-1)!);
-    if (!source && tower && isDirectPassage(start, end) && this.entranceVista?.room !== room) this.clipEntrance(tower, room);
+    if (!source && isDirectPassage(start, end)) { land(); return; }
     if (source) this.engine.scene.add(room.group);
     const route = exit ? this.roomCorridors.get(exit)?.route ?? null : null;
     const arrived = await this.walkConnection(start, end, route, source ? room : undefined);
@@ -1880,6 +1897,17 @@ export class World {
     if (!source) return false;
     if (exit) {
       const start = this.roomEnd(source, exit);
+      if (!exit.destination && source.block === source.plan.entry && isDirectPassage(start, this.streetEnd(tower))) {
+        this.room = null;
+        this.doorway = null;
+        this.rig.zeroGravity = false;
+        this.rig.walkFloor = EYE_HEIGHT;
+        this.showOnly('city');
+        this.showStreetLevel();
+        this.clipEntrance(tower, source);
+        this.rig.walkBlocked = false;
+        return true;
+      }
       const arrived = await this.walkConnection(start, this.streetEnd(tower), this.roomCorridors.get(exit)?.route ?? null);
       if (!arrived) {
         this.rig.walkFloor = start.eye.y;
