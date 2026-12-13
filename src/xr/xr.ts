@@ -1126,10 +1126,11 @@ export class XRMode {
       left = this.openSwimWrist('left');
       right = this.openSwimWrist('right');
       if (left && right && left.distanceToSquared(right) > 0.14 ** 2) {
-        stroke = this.swimDirection.setY(THREE.MathUtils.clamp(this.swimDirection.y, -0.43, 0.43)).normalize();
+        const pitch = THREE.MathUtils.clamp(this.swimDirection.y, -0.43, 0.43);
+        stroke = this.swimDirection.copy(this.swimHeading).multiplyScalar(Math.sqrt(1 - pitch * pitch)).setY(pitch);
       } else left = right = undefined;
     }
-    const velocity = this.swim.update(dt, left, right, planar, stroke);
+    const velocity = this.swim.update(dt, left, right, planar, stroke, this.headLocal);
     if (this.swim.active && !wasActive) {
       this.consumeSelects();
       if (!stroke) audio.blip(510, 0.055, 'triangle', 0.07);
@@ -1170,13 +1171,13 @@ export class XRMode {
       if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3;
     }
     want.multiplyScalar(speed * boost);
-    const swim = this.swimTarget(dt, speed * 0.7, false);
-    if (this.swim.active && want.lengthSq() < 1e-6) want.copy(swim);
+    if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
+    else want.copy(this.swimTarget(dt, speed * 0.7, false));
     if ((this.follow || this.world.transitioning) && want.lengthSq() < 1e-6) {
       this.vel.set(0, 0, 0);
       return;
     }
-    this.vel.lerp(want, 1 - Math.exp(-dt * 8));
+    this.vel.lerp(want, 1 - Math.exp(-dt * (want.lengthSq() ? 10 : 16)));
     if (this.vel.lengthSq() < 1e-6 * speed * speed) return;
     if (this.follow) {
       // the stick takes over from a flight
@@ -1232,14 +1233,14 @@ export class XRMode {
       const s = this.stick(this.gamepad(R)!);
       if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3 * WALK;
     }
-    const swim = this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity && !canLift);
-    if (this.swim.active && want.lengthSq() < 1e-6) want.copy(swim);
+    if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
+    else want.copy(this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity && !canLift));
     // Only a deliberate downward stroke lifts you off the floor. A horizontal stroke can still walk into a door.
     if (canLift && previousLift === 0 && want.y < Math.max(SWIM_LIFT_THRESHOLD, Math.hypot(want.x, want.z) * 0.55)) {
       want.y = this.vel.y = 0;
     }
     if (busy) this.vel.set(0, 0, 0);
-    else this.vel.lerp(want, 1 - Math.exp(-dt * 10));
+    else this.vel.lerp(want, 1 - Math.exp(-dt * (want.lengthSq() ? 13 : 20)));
     const lift = previousLift + this.vel.y * dt;
     this.swimLift = canLift ? THREE.MathUtils.clamp(lift, 0, liftLimit) : 0;
     if (canLift && this.swimLift !== lift) this.vel.y = 0;

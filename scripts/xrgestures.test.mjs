@@ -63,3 +63,64 @@ test('curling lower fingers while pointing is distinct from closing a fist', () 
   assert.equal(swimGrip(hand), true);
   assert.equal(stick.matches(hand), false);
 });
+
+import { Swim } from '../src/xr/hands/swim.ts';
+import { StreetGesture } from '../src/xr/hands/streetGesture.ts';
+
+function stroke(hz, open, pull, otherPull = pull, headSpeed = 0) {
+  const swim = new Swim(), direction = open ? new Vector3(0, 0, -1) : undefined;
+  const left = new Vector3(-0.2, 0, -0.5), right = new Vector3(0.2, 0, -0.5), head = new Vector3();
+  const dt = 1 / hz;
+  let distance = 0;
+  for (let i = 0; i <= hz / 2; i++) {
+    distance -= swim.update(dt, left, right, false, direction, head).z * dt;
+    left.z += dt * pull;
+    right.z += dt * otherPull;
+    head.z += dt * headSpeed;
+  }
+  return { swim, distance };
+}
+
+test('open pulls and closed strokes have consistent travel at 60, 72, 90 and 120 Hz', () => {
+  for (const open of [true, false]) {
+    const runs = [60, 72, 90, 120].map(hz => stroke(hz, open, 0.6).distance);
+    assert.ok(Math.min(...runs) > 0.2);
+    assert.ok(Math.max(...runs) - Math.min(...runs) < 0.01);
+  }
+  assert.equal(stroke(90, true, -0.6).distance, 0);
+  assert.ok(stroke(90, false, -0.6).distance < -0.2);
+});
+
+test('one-handed reaches, tracking noise and physical walking do not propel the rig', () => {
+  for (const open of [true, false]) {
+    assert.equal(stroke(90, open, 0.6, 0).distance, 0);
+    assert.equal(stroke(90, open, 0.6, 0.6, 0.6).distance, 0);
+    assert.equal(stroke(90, open, 0, 0, -0.6).distance, 0);
+    const swim = new Swim();
+    for (let i = 0; i < 90; i++) {
+      const z = i % 2 ? -0.002 : 0.002;
+      swim.update(1 / 90, new Vector3(-0.2, 0, z), new Vector3(0.2, 0, z), false, open ? new Vector3(0, 0, -1) : undefined);
+      assert.equal(swim.velocity.length(), 0);
+    }
+  }
+});
+
+test('only opposing strokes turn and tracking loss resets all movement', () => {
+  const { swim, distance } = stroke(90, false, 0.45, -0.45);
+  assert.ok(swim.turn > 0);
+  assert.equal(distance, 0);
+  assert.equal(stroke(90, false, 0.6, 0.32).swim.turn, 0);
+  swim.update(0.01, undefined, undefined, false);
+  assert.equal(swim.turn, 0);
+  assert.equal(swim.active, false);
+  assert.equal(swim.update(0.01, new Vector3(-1, 0, 0), new Vector3(1, 0, 0), false).length(), 0);
+});
+
+test('lowering hands switches to street only after a stable hold', () => {
+  for (const stationary of [true, false]) {
+    const gesture = new StreetGesture();
+    const update = (y, z) => gesture.update(0.02, handAt(-0.2, y, z), handAt(0.2, y, z), new Vector3(), new Quaternion());
+    for (let i = 0; i < 20; i++) assert.equal(update(-0.22, stationary ? -0.5 : -0.3 - i * 0.01), false);
+    assert.equal(update(-0.4, -0.5), stationary);
+  }
+});

@@ -7,8 +7,8 @@ export class StreetGesture {
   private readonly offset = new THREE.Vector3();
   private hold = 0;
   private time = 0;
-  private startLeft = 0;
-  private startRight = 0;
+  private readonly startLeft = new THREE.Vector3();
+  private readonly startRight = new THREE.Vector3();
 
   reset() {
     this.hold = this.time = 0;
@@ -27,18 +27,28 @@ export class StreetGesture {
 
     const ly = l.y - eye.y;
     const ry = r.y - eye.y;
+    const leftDrop = this.startLeft.y - ly;
+    const rightDrop = this.startRight.y - ry;
+    const drift = Math.max(
+      this.offset.subVectors(l, eye).sub(this.startLeft).setY(0).length(),
+      this.offset.subVectors(r, eye).sub(this.startRight).setY(0).length(),
+    );
     if (this.hold < 0.32) {
       if (Math.max(ly, ry) > -0.07 || Math.min(ly, ry) < -0.46) this.reset();
       else {
+        // Reaching forward to recover a swim stroke is not a stationary hold.
+        if (!this.hold || Math.max(drift, Math.abs(leftDrop), Math.abs(rightDrop)) > 0.045) {
+          this.startLeft.subVectors(l, eye);
+          this.startRight.subVectors(r, eye);
+          this.hold = 0;
+        }
         this.hold += dt;
-        this.startLeft = ly;
-        this.startRight = ry;
       }
       return false;
     }
     this.time += dt;
-    const lowered = this.startLeft - ly >= 0.16 && this.startRight - ry >= 0.16;
-    if (lowered || this.time > 0.85) this.reset();
+    const lowered = drift < 0.115 && leftDrop >= 0.16 && rightDrop >= 0.16 && this.time <= 0.85;
+    if (lowered || drift >= 0.115 || this.time > 0.85) this.reset();
     return lowered;
   }
 }
