@@ -140,6 +140,7 @@ export class PanelSurface {
 }
 
 export class Screen extends PanelSurface {
+  outputLineHeight = 0;
   constructor(metres: number) {
     super(metres, 640, 640, 'wristos-screen');
   }
@@ -247,6 +248,10 @@ export class Screen extends PanelSurface {
       } else if (r.style === 'dim') {
         this.text(r.text, pad, cy, `500 16px ${MONO}`, '#b6c4df', 'transparent', W - pad * 2);
       } else if (r.style === 'code') {
+        if (f.tabs[f.tab] === 'TERM') {
+          this.outputLineHeight = h / W;
+          this.regions.push({ id: 'output', x0: 14, x1: W - 14, y0: y, y1: y + h });
+        }
         this.text(r.text, pad, cy, `500 15px ${MONO}`, '#f4f8ff', 'transparent', W - pad * 2);
       } else if (r.style === 'prompt') {
         g.fillStyle = '#17203a';

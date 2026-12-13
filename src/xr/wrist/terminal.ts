@@ -52,7 +52,7 @@ export class WristTerminal {
     this.draft = this.history[this.cursor] ?? '';
   }
 
-  private scrollBy(lines: number) {
+  scrollBy(lines: number) {
     this.scroll = Math.min(Math.max(0, this.output.length - VISIBLE_LINES), Math.max(0, this.scroll + lines));
   }
 

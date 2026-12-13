@@ -31,6 +31,8 @@ export class WristOS {
   private readonly lastWrist = new THREE.Vector3();
   private readonly wristMotion = new THREE.Vector3();
   private readonly grabLocal = new THREE.Vector3();
+  private scrollHand: number | null = null;
+  private scrollAnchor = 0;
   private readonly tapLocal = new THREE.Vector3();
   private readonly tapPoint = new THREE.Vector3();
   tab = 0;
@@ -101,17 +103,19 @@ export class WristOS {
   }
 
   private resetTouches() {
+    this.scrollHand = null;
     for (let i = 0; i < this.taps.length; i++) this.clearHand(i);
   }
 
   clearHand(hand: number) {
+    if (this.scrollHand === hand) this.scrollHand = null;
     const tap = this.taps[hand];
     this.clearContact(tap.screen);
     for (const key of tap.keyboard) this.clearContact(key);
   }
 
   tryGrab(hand: number, wrist: THREE.Vector3, pinch: THREE.Vector3 | null, targetedTitle = false) {
-    if (!this.visible || this.grabbedBy !== null) return false;
+    if (!this.visible || this.grabbedBy !== null || this.scrollHand === hand) return false;
     if (!targetedTitle) {
       if (!pinch) return false;
       const m = this.screen.mesh;
@@ -207,7 +211,7 @@ export class WristOS {
     const keyboardVisible = this.inTerminalTab && c.ready;
     if (this.keyboard.mesh.visible && !keyboardVisible) this.resetTouches();
     this.keyboard.mesh.visible = keyboardVisible;
-    const footer = keyboardVisible ? 'Tap with any finger · Pull back to aim · Return runs' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
+    const footer = keyboardVisible ? 'Swipe output ↑↓ · Tap keys · Return runs' : pages > 1 ? `Page ${page + 1} of ${pages}` : '';
     const hovered = this.grabbedBy !== null ? 'chrome:grab' : this.taps[1].screen.hover ?? this.taps[0].screen.hover ?? this.hover;
     const hover = hovered?.startsWith('term:') ? null : hovered;
     const frame: Frame = { tabs: tabs.map((t) => t.name), tab: this.tab, rows, footer, pages: pages > 1, hover };
@@ -322,14 +326,46 @@ export class WristOS {
   }
 
   click(hand: number, target = this.hover): boolean {
+    if (this.scrollHand === hand) return true;
     if (!this.visible || !target) return false;
     if (!this.recentTap(hand, target)) this.activateRegion(target);
+    return true;
+  }
+
+  /** Follow the finger in panel space, independent of headset yaw and world scale.
+   * Capture through the edges of the output so sliding across a control never presses it. */
+  private scrollOutput(point: THREE.Vector3, hand: number) {
+    if (!this.inTerminalTab || (this.scrollHand !== null && this.scrollHand !== hand)) return false;
+    const p = this.screen.mesh.worldToLocal(this.tapLocal.copy(point));
+    if (this.scrollHand === null) {
+      if (p.z < -0.025 || p.z > 0.02 || this.screen.localHit(p) !== 'output') return false;
+      this.scrollHand = hand;
+      this.scrollAnchor = p.y;
+    } else if (p.z > 0.036 || p.z < -0.065 || Math.abs(this.scrollAnchor - p.y) > 0.15) {
+      this.scrollHand = null;
+      return true;
+    }
+    const row = PANEL_W * this.screen.outputLineHeight;
+    const lines = Math.trunc((this.scrollAnchor - p.y) / row);
+    if (lines) {
+      this.scrollAnchor -= lines * row;
+      this.ctx().terminal.scrollBy(lines);
+      this.dirty = true;
+    }
+    this.taps[hand].activatedAt = performance.now();
     return true;
   }
 
   touch(point: THREE.Vector3 | null, hand: number, finger = 0): TouchSurface | null {
     const tap = this.taps[hand];
     const key = tap.keyboard[finger];
+    if (finger === 0 && !point && this.scrollHand === hand) this.scrollHand = null;
+    if (point && this.visible && this.grabbedBy === null &&
+        (finger === 0 ? this.scrollOutput(point, hand) : this.scrollHand === hand)) {
+      if (finger === 0) this.clearContact(tap.screen);
+      this.clearContact(key);
+      return null;
+    }
     if (!point || !this.visible || this.grabbedBy !== null) {
       if (finger === 0) this.clearContact(tap.screen);
       this.clearContact(key);

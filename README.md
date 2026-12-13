@@ -298,6 +298,7 @@ With controllers, hold the left grip and click the left stick to open or close i
 - **TERM**: run radare2 commands and read up to 24 lines of 65 columns at a time. Use the angled keyboard below
   the display to recall commands, scroll output, or run the command with **Return** on the right. With a
   paired keyboard, Enter runs a command, Up and Down recall commands, and Page Up and Page Down scroll.
+  Touch the output with either index finger. Drag down for older lines or up for newer ones. Lift to stop.
 - **CLIPPY** (experimental): summon or dismiss r2clippy, talk to him, turn **Voice** on or off, start a new
   conversation and reopen earlier replies.
 
