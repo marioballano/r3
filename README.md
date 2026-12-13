@@ -289,7 +289,7 @@ With controllers, hold the left grip and click the left stick to open or close i
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.
 - **HELP**: headset gestures and controls.
-- **TERM**: run radare2 commands and read up to 19 lines of 54 columns at a time. Use the angled keyboard below
+- **TERM**: run radare2 commands and read up to 24 lines of 65 columns at a time. Use the angled keyboard below
   the display to recall commands, scroll output, or run the command with **Return** on the right. With a
   paired keyboard, Enter runs a command, Up and Down recall commands, and Page Up and Page Down scroll.
 - **CLIPPY** (experimental): summon or dismiss r2clippy, talk to him, turn **Voice** on or off, start a new

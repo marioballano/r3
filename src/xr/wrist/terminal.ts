@@ -3,8 +3,9 @@ import type { Tab } from './tabs';
 import type { KeyboardState } from './terminalKeyboard';
 
 const OUTPUT_LINES = 160;
-const VISIBLE_LINES = 19;
-const OUTPUT_COLUMNS = 54;
+const VISIBLE_LINES = 24;
+const OUTPUT_COLUMNS = 65;
+const PROMPT_TAIL = OUTPUT_COLUMNS - 4;
 const OUTPUT_WRAP = new RegExp(`.{1,${OUTPUT_COLUMNS}}`, 'gu');
 const MAX_COMMAND = 1024;
 type RunCommand = (command: string, write: (text: string) => void, cols: number) => Promise<void>;
@@ -103,7 +104,7 @@ export class WristTerminal {
     const firstLine = VISIBLE_LINES - lines.length;
     const rows: Row[] = [];
     for (let i = 0; i < VISIBLE_LINES; i++) rows.push({ text: lines[i - firstLine] ?? '', style: 'code' });
-    rows.push({ text: `> ${this.draft.length > 53 ? '…' : ''}${this.draft.slice(-53)}▏`, style: 'prompt' });
+    rows.push({ text: `> ${this.draft.length > PROMPT_TAIL ? '…' : ''}${this.draft.slice(-PROMPT_TAIL)}▏`, style: 'prompt' });
     return rows;
   }
 
