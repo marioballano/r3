@@ -66,7 +66,8 @@ export class Screen {
     this.tex = new THREE.CanvasTexture(this.canvas);
     this.tex.colorSpace = THREE.SRGBColorSpace;
     this.tex.anisotropy = 8;
-    const mat = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, fog: false });
+    // Draw over the world, then let the gloves depth-test against the panel itself.
+    const mat = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthFunc: THREE.AlwaysDepth, toneMapped: false, fog: false });
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(metres, metres * this.aspect), mat);
     this.mesh.name = 'wristos-screen';
     this.mesh.renderOrder = 1600;

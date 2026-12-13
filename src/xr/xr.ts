@@ -630,6 +630,7 @@ export class XRMode {
     const toggled = this.touchForearm(touchEnabled);
     this.clippy.update(dt, this.engine.time, this.headLocal, this.headLocalQ, this.headWorld(), this.app.clippy());
     this.touchHands(dt, touchEnabled && !toggled);
+    this.gloves.setPanelOrder(this.os.visible ? this.os.screen.mesh.renderOrder + 1 : 0);
     this.updatePointers();
     this.renderer.xr.updateCamera(this.head);
     this.cullingFrustum();

@@ -179,6 +179,7 @@ class Glove {
   private readonly levels: Float32Array;
   private readonly boneIndex = new Map<string, number>();
   readonly glow: THREE.MeshBasicMaterial;
+  private readonly mesh: THREE.SkinnedMesh<THREE.BufferGeometry, THREE.Material[]>;
   private readonly skeleton: THREE.Skeleton;
   private readonly forearm: THREE.Object3D;
   private hasArmPose = false;
@@ -193,17 +194,29 @@ class Glove {
       if ((o as THREE.Bone).isBone && isJointName(o.name)) this.bones.set(o.name, o);
       if ((o as THREE.SkinnedMesh).isSkinnedMesh) mesh = o as THREE.SkinnedMesh;
     });
-    const skinned = mesh as THREE.SkinnedMesh | null;
+    const skinned = mesh as THREE.SkinnedMesh<THREE.BufferGeometry, THREE.Material[]> | null;
     if (!skinned) throw new Error('glove: no skinned mesh');
     skinned.frustumCulled = false;
+    this.mesh = skinned;
     this.skeleton = skinned.skeleton;
     this.forearm = root.getObjectByName(FOREARM)!;
     skinned.skeleton.bones.forEach((b, i) => this.boneIndex.set(b.name, i));
     this.levels = new Float32Array(skinned.skeleton.bones.length).fill(0.6);
     this.glow = glowMaterial(this.levels);
     // each glove gets its own glow material (its own levels); the matcap surfaces are shared
-    skinned.material = (skinned.material as THREE.Material[]).map((m) => (m.name === 'glove_glow' ? this.glow : m));
+    skinned.material = skinned.material.map((m) => (m.name === 'glove_glow' ? this.glow : m));
     for (const j of ['wrist', ...CHAINS.flatMap(([, c]) => c)]) this.world.set(j, new THREE.Matrix4());
+  }
+
+  setPanelOrder(order: number) {
+    this.mesh.renderOrder = order;
+    // Solid glove surfaces need the same render queue as the panel while it is open.
+    const foreground = order > 0;
+    for (const material of this.mesh.material) {
+      if (!material.depthWrite || material.transparent === foreground) continue;
+      material.transparent = foreground;
+      material.needsUpdate = true;
+    }
   }
 
   /** Blends `a` toward `b` (and optionally `c`) for one joint. */
@@ -350,6 +363,7 @@ export class Gloves {
   private readonly pending = new Map<THREE.Object3D, Side>();
   private readonly black = BLACK();
   private readonly mats = surfaces(this.black);
+  private panelOrder = 0;
 
   constructor() {
     const loader = new GLTFLoader();
@@ -392,7 +406,9 @@ export class Gloves {
     this.pending.delete(grip);
     const root = cloneSkinned(tpl);
     grip.add(root);
-    this.gloves.set(grip, new Glove(root, side));
+    const glove = new Glove(root, side);
+    glove.setPanelOrder(this.panelOrder);
+    this.gloves.set(grip, glove);
     this.onAttach?.(grip, side);
   }
 
@@ -415,6 +431,12 @@ export class Gloves {
 
   aimForearm(dt: number, mount: THREE.Object3D, head: THREE.Vector3, rotation: THREE.Quaternion) {
     this.gloves.get(mount)?.aimForearm(dt, mount, head, rotation);
+  }
+
+  setPanelOrder(order: number) {
+    if (this.panelOrder === order) return;
+    this.panelOrder = order;
+    for (const glove of this.gloves.values()) glove.setPanelOrder(order);
   }
 
   select(grip: THREE.Object3D): void {

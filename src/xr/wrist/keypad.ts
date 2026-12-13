@@ -159,6 +159,10 @@ export class KeyLabels {
     return i === undefined ? 0 : this.lit[i];
   }
 
+  setPanelOrder(order: number) {
+    this.mesh.renderOrder = order ? order + 2 : 10;
+  }
+
   dispose(): void {
     this.mesh.removeFromParent();
     this.mesh.geometry.dispose();

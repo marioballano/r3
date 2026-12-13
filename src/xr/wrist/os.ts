@@ -65,6 +65,7 @@ export class WristOS {
     m.position.set(0, 0, -PANEL_DISTANCE).applyQuaternion(facing).add(head);
     m.quaternion.copy(facing);
     m.visible = true;
+    this.labels?.setPanelOrder(m.renderOrder);
     m.updateWorldMatrix(true, false);
     this.resetTouches();
     this.dirty = true;
@@ -73,6 +74,7 @@ export class WristOS {
 
   hide() {
     this.screen.mesh.visible = false;
+    this.labels?.setPanelOrder(0);
     this.grabbedBy = null;
     this.resetTouches();
     this.ray(null);
@@ -127,6 +129,7 @@ export class WristOS {
     const keys = readKeys(glove.userData);
     if (!keys.length) return;
     this.labels = new KeyLabels(keys);
+    if (this.visible) this.labels.setPanelOrder(this.screen.mesh.renderOrder);
     for (const k of keys) this.labels.set(k.id, k.id === '_logo' ? 0.9 : 0.41);
     wrist.add(this.labels.mesh);
   }
