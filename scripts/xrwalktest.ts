@@ -21,7 +21,31 @@ try {
     const a = __r3;
     const fn = a.model.fns.findIndex(f => f.name.includes('decode') && !f.imp);
     if (fn < 0) throw new Error('fixture needs a decode function');
-    await a.openRoom(fn, undefined, 'quick');
+    const {world: w, xr} = a;
+    xr.setScale('giant');
+    xr.place(xr.headWorld(), 1.1);
+    xr.before(1 / 60);
+    const start = xr.headWorld(), yaw = xr.headYaw(), scale = xr.S;
+    const samples = [];
+    const stop = w.engine.add(() => samples.push([xr.S, xr.headYaw(), !!xr.blink]));
+    a.select(fn, { fly: false, inspect: false, push: false });
+    const approach = a.goStreet();
+    if (xr.headWorld().distanceTo(start) > 0.001 || xr.S !== scale || xr.blink)
+      throw new Error('instant street transition');
+    await approach;
+    stop();
+    if (!samples.some(([s]) => s < scale && s > 1) || samples.some(([, y, blink]) => blink || Math.abs(y - yaw) > 0.001))
+      throw new Error('street descent changed heading or skipped intermediate scales');
+    window.__walkFn = fn;
+  })()`);
+  await page.waitForFunction('!__r3.xr.follow && __r3.world.entranceVista');
+  await page.evaluate(`(async () => {
+    const a = __r3, {xr} = a;
+    const landed = xr.headWorld();
+    xr.before(1 / 60);
+    if (xr.S !== 1 || Math.abs(xr.rig.position.y) > 0.001 || landed.distanceTo(xr.headWorld()) > 0.001)
+      throw new Error('street landing jumped on first step');
+    await a.openRoom(__walkFn, undefined, 'quick');
   })()`);
   const walk = async (label: string, side: string, offset: number) => {
     const result = await page.evaluate<{ corridor: boolean; expected: number; actual: number; inPassage: boolean }>(`(async () => {

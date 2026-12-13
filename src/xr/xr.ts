@@ -215,6 +215,7 @@ export class XRMode {
   // flight following
   private follow = false;
   private followHead = new THREE.Vector3();
+  private streetScale: number | null = null;
   private blink: { t: number; turn: number; done: boolean; landing?: THREE.Vector3 } | null = null;
   private vig = 0;
   private vel = new THREE.Vector3();
@@ -544,6 +545,20 @@ export class XRMode {
 
   private onFlight(pos: THREE.Vector3, target: THREE.Vector3) {
     if (!this.renderer.xr.isPresenting) return;
+    this.streetScale = null;
+    if (this.world.rig.streetProgress !== null) {
+      // Keep tracking the real head through the descent, including from tabletop.
+      this.streetScale = this.S;
+      this.scaleMode = 'life';
+      this.follow = true;
+      this.followHead.copy(this.headLocal);
+      this.blink = null;
+      this.cancelThumbstick();
+      this.scenePinch = null;
+      this.lastEye = null;
+      this.swimLift = 0;
+      return;
+    }
     if (this.world.rig.mode === 'walk' && this.scaleMode !== 'life') this.setScale('life');
     if (this.scaleMode === 'table') return;
     this.follow = true;
@@ -634,8 +649,18 @@ export class XRMode {
     if (this.follow) {
       // keep the head's offset from the start of the flight: physical head motion still counts.
       // Applied before checking for the end: the tween's last tick lands the camera and ends it at once.
+      const t = this.world.rig.streetProgress ?? 1;
+      if (this.streetScale !== null) {
+        this.S = this.streetScale ** (1 - t);
+        this.rig.scale.setScalar(this.S);
+      }
       const off = this.followHead.clone().multiplyScalar(this.S).applyQuaternion(this.rig.quaternion);
       this.rig.position.copy(this.engine.camera.position).sub(off);
+      if (this.streetScale !== null) {
+        // The last frame already has the tracked eye height of the first walking step.
+        this.rig.position.y += (this.followHead.y - EYE_HEIGHT) * t;
+        if (!this.world.rig.flying) this.streetScale = null;
+      }
       this.rig.updateMatrixWorld(true);
       this.os.update();
       if (!this.world.rig.flying) this.follow = false;

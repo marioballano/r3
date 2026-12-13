@@ -753,14 +753,17 @@ class App {
     if (w.room) return this.doLeaveBuilding();
     if (w.view === 'city' && w.rig.mode === 'walk') return;
     const { fi, addr } = this.navigationTarget();
-    if (w.view !== 'city') await this.doToCity(false);
     const tower = w.city?.towerOfFn(fi) ?? w.city?.towers[0];
     if (!tower) {
       this.hud.caption('// NO BUILDINGS', 'Analyze functions to walk the streets');
       return;
     }
-    this.select(tower.fnIndex, { fly: false, addr: tower.fnIndex === fi ? addr : undefined, inspect: false, push: false });
+    if (w.view !== 'city') {
+      this.clearInteriorNavigation();
+      this.hud.setView('CITY // ADDRESS SPACE');
+    }
     const flight = w.startStreet(tower, true);
+    this.select(tower.fnIndex, { fly: false, addr: tower.fnIndex === fi ? addr : undefined, inspect: false, push: false });
     this.inspector.toggle(false, false);
     this.pushNavigation({ view: 'city', fi: tower.fnIndex, addr: this.seek });
     await flight;

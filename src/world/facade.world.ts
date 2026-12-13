@@ -5,6 +5,7 @@ export const facadeShaders = {
   vertexShader: /* glsl */ `
     #include <clipping_planes_pars_vertex>
     uniform float uGrow;
+    uniform float uStreetSpacing;
     attribute vec3 aColor;
     attribute vec3 aSize;
     attribute vec2 aSeed;
@@ -33,7 +34,9 @@ export const facadeShaders = {
       vHi = aHi;
       vRole = aRole;
       vSeed = aSeed.x;
-      vec4 w = modelMatrix * instanceMatrix * vec4(p, 1.0);
+      vec4 local = instanceMatrix * vec4(p, 1.0);
+      local.xz += instanceMatrix[3].xz * (uStreetSpacing - 1.0);
+      vec4 w = modelMatrix * local;
       vWorld = w.xyz;
       vec4 mvPosition = viewMatrix * w;
       vDist = -mvPosition.z / length(viewMatrix[0].xyz); // world units, also under a scaled XR rig

@@ -19,6 +19,7 @@ import { FuncView } from './funcview';
 import { FocusLayer } from './focus';
 import { Constellation } from './constellation';
 import { CameraRig } from './camera';
+import { streetPath } from './streetpath';
 import { BlockRoom, DEFAULT_ROOMS, EYE_HEIGHT, ROOM_ARCH, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
 import { DoorNames } from './doornames';
 import { LabelField } from './labels';
@@ -494,6 +495,7 @@ export class World {
   }
 
   private updateStreetVista(t: number) {
+    if (this.rig.streetProgress !== null) return;
     const eye = this.engine.camera.position;
     if (eye.y > 5) return;
     let nearest: Tower | null = null;
@@ -639,23 +641,31 @@ export class World {
     return { pos: face.clone().add(new THREE.Vector3(0, 0, distance)), target: face };
   }
 
-  private approachStreet(pos: THREE.Vector3, target: THREE.Vector3) {
+  private async approachStreet(pos: THREE.Vector3, target: THREE.Vector3, spacing: number) {
     const start = this.engine.camera.position.clone();
-    const roofline = this.city?.maxHeight ?? 0;
-    const height = Math.max(roofline + 8, THREE.MathUtils.lerp(start.y, pos.y, 0.55));
-    const aboveStreet = pos.clone().setY(height);
-    const approach = new THREE.CurvePath<THREE.Vector3>();
-    // Cross above the rooftops, then descend within the clear space in front of the door.
-    approach.add(new THREE.CubicBezierCurve3(start, start.clone().setY(Math.max(start.y, height)),
-      aboveStreet.clone().setY(height + 4), aboveStreet));
-    approach.add(new THREE.CubicBezierCurve3(aboveStreet, aboveStreet.clone().lerp(pos, 0.4),
-      pos.clone().add(new THREE.Vector3(0, 0, 1.2)), pos));
-    return this.rig.flyTo(pos, target, 2.65, 'sine.inOut', approach);
+    const city = this.city!;
+    const sample = streetPath(start, pos, city.towers, spacing);
+    const duration = THREE.MathUtils.clamp(0.65 + Math.log1p(start.distanceTo(pos)) * 0.38, 0.75, 3.8);
+    const scale = city.material.uniforms.uStreetSpacing;
+    scale.value = spacing;
+    if (this.entrances) this.entrances.visible = false;
+    if (this.doorNames) this.doorNames.group.visible = false;
+    await this.rig.flyTo(pos, target, duration, 'none', (t, eye) => {
+      scale.value = sample(t, eye);
+    });
+    if (this.rig.streetProgress !== null) return;
+    scale.value = 1;
+    if (this.view === 'city' && this.rig.mode === 'walk') {
+      this.showStreetLevel();
+      this.updateStreetVista(this.engine.time);
+    }
   }
 
   startStreet(tower: Tower, approach = false, preservePosition = false) {
     this.stopTour();
-    if (this.rig.mode !== 'walk') this.beforeWalk = this.cameraFrame();
+    if (this.rig.mode !== 'walk') this.beforeWalk = this.view === 'city' ? this.cameraFrame() : this.savedCityCam;
+    if (this.view !== 'city') this.showOnly('city');
+    const spacing = (this.city?.baseSpacing ?? WALK_CELL) / WALK_CELL;
     this.doorway = null;
     this.setStreetLayout(true);
     this.rig.walkFloor = EYE_HEIGHT;
@@ -664,10 +674,9 @@ export class World {
     this.showStreetLevel();
     this.ev.caption?.('');
     const frame = this.streetFrame(tower);
-    const flight = approach ? this.approachStreet(frame.pos, frame.target) : undefined;
-    if (!approach && !preservePosition) this.rig.place(frame.pos, frame.target);
+    if (approach) return this.approachStreet(frame.pos, frame.target, spacing);
+    if (!preservePosition) this.rig.place(frame.pos, frame.target);
     this.updateStreetVista(this.engine.time);
-    return flight;
   }
 
   private showStreetLevel() {

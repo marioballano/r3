@@ -194,6 +194,7 @@ export class City {
         uCityR: { value: this.radius },
         uFocus: { value: 0 },
         uStreetLevel: { value: 0 },
+        uStreetSpacing: { value: 1 },
         uOpenDoor: { value: new THREE.Vector3() },
         uDoorOpen: { value: 0 },
         uDoorArch: { value: new THREE.Vector2(STREET_ARCH.height - STREET_ARCH.halfWidth, STREET_ARCH.halfWidth ** 2) },
