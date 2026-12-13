@@ -92,6 +92,21 @@ try {
       throw new Error('controller jump missed landing or changed views');
   })()`);
   console.log('Right stick press, aim and release passed');
+  await page.evaluate(`(async () => {
+    const a = __r3, {xr, world: w} = a, room = w.room;
+    const eye = xr.headWorld(), yaw = xr.headYaw(), samples = [];
+    const stop = w.engine.add(() => samples.push([xr.headWorld(), xr.headYaw(), !!xr.blink]));
+    const glide = a.goStreet();
+    if (w.room !== room || !w.rig.flying || xr.headWorld().distanceTo(eye) > 0.001)
+      throw new Error('street shortcut skipped the glide');
+    await glide;
+    stop();
+    if (w.room || w.entranceVista?.room !== room || samples.some(([, y, blink]) => blink || Math.abs(y - yaw) > 0.001)
+        || !samples.some(([p]) => p.distanceTo(eye) > 0.1 && p.distanceTo(xr.headWorld()) > 0.1))
+      throw new Error('street shortcut rebuilt the room or jumped');
+    await a.openRoom(room.plan.fi, undefined, 'quick');
+  })()`);
+  console.log('Street shortcut kept the room and headset orientation through the arch');
   const walk = async (label: string, side: string, offset: number) => {
     const result = await page.evaluate<{ corridor: boolean; expected: number; actual: number; inPassage: boolean }>(`(async () => {
       const {world: w, xr} = __r3, room = w.room;

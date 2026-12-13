@@ -19,7 +19,7 @@ import { FuncView } from './funcview';
 import { FocusLayer } from './focus';
 import { Constellation } from './constellation';
 import { CameraRig } from './camera';
-import { streetPath } from './streetpath';
+import { streetExitPath, streetPath } from './streetpath';
 import { BlockRoom, DEFAULT_ROOMS, EYE_HEIGHT, ROOM_ARCH, WALK_RADIUS, type InteriorPlan, type RoomArrival, type RoomDoorway, type RoomExit } from './interior';
 import { DoorNames } from './doornames';
 import { LabelField } from './labels';
@@ -1097,7 +1097,7 @@ export class World {
       } else if (options.focus) {
         const entry = this.info?.entries?.[0]?.vaddr;
         const tower = (entry === undefined ? null : this.city.towerAt(entry)) ?? this.city.towers[0];
-        if (tower) this.startStreet(tower);
+        if (tower) void this.startStreet(tower, true);
       }
       if (options.focus || options.crossing) this.beforeWalk = this.nearbyCityFrame();
     } else if (options.focus && neighbors.length) {
@@ -1894,22 +1894,39 @@ export class World {
     this.rig.place(frame.pos, frame.target);
   }
 
+  private crossToStreet(tower: Tower, source: BlockRoom) {
+    this.room = null;
+    this.doorway = null;
+    this.rig.zeroGravity = false;
+    this.rig.walkFloor = EYE_HEIGHT;
+    this.showOnly('city');
+    this.showStreetLevel();
+    this.clipEntrance(tower, source);
+    this.rig.walkBlocked = false;
+  }
+
   async exitToStreet(tower: Tower, exit?: RoomExit) {
     const source = this.room;
     if (!source) return false;
-    if (exit) {
-      const start = this.roomEnd(source, exit);
-      if (!exit.destination && source.block === source.plan.entry && isDirectPassage(start, this.streetEnd(tower))) {
-        this.room = null;
-        this.doorway = null;
-        this.rig.zeroGravity = false;
-        this.rig.walkFloor = EYE_HEIGHT;
-        this.showOnly('city');
-        this.showStreetLevel();
-        this.clipEntrance(tower, source);
-        this.rig.walkBlocked = false;
+    const door = exit ?? source.exits.at(-1);
+    if (door && !door.destination && source.block === source.plan.entry &&
+        isDirectPassage(this.roomEnd(source, door), this.streetEnd(tower))) {
+      if (exit) {
+        this.crossToStreet(tower, source);
         return true;
       }
+      const { pos, target } = this.streetFrame(tower);
+      const path = streetExitPath(this.engine.camera.position.clone(), target, pos, source.condition ? source.group.position : undefined);
+      this.rig.resetMotion();
+      const duration = THREE.MathUtils.clamp(path.getLength() / 4, 1, 3.8);
+      await this.rig.flyTo(pos, target, duration, 'none', (t, eye) => {
+        path.getPoint(THREE.MathUtils.smoothstep(t, 0, 1), eye);
+        if (this.room === source && eye.z >= target.z) this.crossToStreet(tower, source);
+      });
+      return this.room === null;
+    }
+    if (exit) {
+      const start = this.roomEnd(source, exit);
       const arrived = await this.walkConnection(start, this.streetEnd(tower), this.roomCorridors.get(exit)?.route ?? null);
       if (!arrived) {
         this.rig.walkFloor = start.eye.y;
@@ -1920,7 +1937,7 @@ export class World {
     }
     this.clearRoom();
     this.showOnly('city');
-    this.startStreet(tower, false, !!exit);
+    await this.startStreet(tower, !exit, !!exit);
     this.rig.walkBlocked = false;
     return true;
   }

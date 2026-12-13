@@ -1,5 +1,32 @@
-import { MathUtils, Vector3 } from 'three';
+import { CurvePath, LineCurve3, MathUtils, QuadraticBezierCurve3, Vector3 } from 'three';
 import type { Tower } from './city';
+
+/** The Street shortcut leaves the entry room through the same arch as a walking user. */
+export function streetExitPath(start: Vector3, door: Vector3, end: Vector3, pillar?: Vector3) {
+  const corners: Vector3[] = [];
+  if (pillar && start.z < pillar.z + 1.4) {
+    const side = pillar.x + (start.x < pillar.x ? -1.4 : 1.4);
+    corners.push(new Vector3(side, door.y, Math.max(start.z, pillar.z - 1.4)));
+    corners.push(new Vector3(side, door.y, pillar.z + 1.4));
+  }
+  // Align before the jamb, unless already standing in the opening.
+  if (start.z < door.z - 0.9 || Math.abs(start.x - door.x) > 0.36 || Math.abs(start.y - door.y) > 0.3)
+    corners.push(door.clone().setZ(door.z - 0.9));
+  const path = new CurvePath<Vector3>();
+  let from = start;
+  for (const [i, corner] of corners.entries()) {
+    const next = corners[i + 1] ?? end;
+    const radius = Math.min(0.55, from.distanceTo(corner) / 2, next.distanceTo(corner) / 2);
+    if (!radius) continue;
+    const before = corner.clone().add(from.clone().sub(corner).setLength(radius));
+    const after = corner.clone().add(next.clone().sub(corner).setLength(radius));
+    path.add(new LineCurve3(from, before));
+    path.add(new QuadraticBezierCurve3(before, corner, after));
+    from = after;
+  }
+  path.add(new LineCurve3(from, end));
+  return path;
+}
 
 /** The buildings expand from overview spacing while the eye moves to the street.
  * Intersect in each tower's moving frame. Only roofs on this route can delay descent. */

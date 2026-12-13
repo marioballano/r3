@@ -568,7 +568,7 @@ class App {
       const t = this.world.city?.towerOfFn(fi);
       if (o.fly !== false) {
         if (this.world.rig.mode === 'walk') {
-          if (t) this.world.startStreet(t);
+          if (t) void this.world.startStreet(t, true);
         } else if (t) this.world.focusTower(t, 1.8, o.addr);
         else {
           const sp = this.world.sats?.posOfFn(fi);
@@ -750,11 +750,14 @@ class App {
       'Walk through or press E / Enter nearby · O city orbit');
   }
 
-  private async goStreet() {
+  private async goStreet(restore?: NavEntry) {
     const w = this.world;
-    if (w.room) return this.doLeaveBuilding();
-    if (w.view === 'city' && w.rig.mode === 'walk') return;
-    const { fi, addr } = this.navigationTarget();
+    if (!restore && w.view === 'city' && w.rig.mode === 'walk') return;
+    const { fi, addr } = restore ? {
+      fi: restore.fi ?? (restore.addr === null ? -1 : this.model?.fnAt(restore.addr) ?? -1),
+      addr: restore.addr ?? undefined,
+    } : this.navigationTarget();
+    if (w.room && !w.roomMap && w.room.plan.fi === fi) return this.doLeaveBuilding(undefined, restore);
     const tower = w.city?.towerOfFn(fi) ?? w.city?.towers[0];
     if (!tower) {
       this.hud.caption('// NO BUILDINGS', 'Analyze functions to walk the streets');
@@ -767,7 +770,7 @@ class App {
     const flight = w.startStreet(tower, true);
     this.select(tower.fnIndex, { fly: false, addr: tower.fnIndex === fi ? addr : undefined, inspect: false, push: false });
     this.inspector.toggle(false, false);
-    this.pushNavigation({ view: 'city', fi: tower.fnIndex, addr: this.seek });
+    if (!restore) this.pushNavigation({ view: 'city', fi: tower.fnIndex, addr: this.seek });
     await flight;
     this.walkHint(w.nearEntrance());
   }
@@ -950,7 +953,7 @@ class App {
     void this.exclusive(() => this.doLeaveBuilding(exit));
   }
 
-  private async doLeaveBuilding(exit?: RoomExit) {
+  private async doLeaveBuilding(exit?: RoomExit, restore?: NavEntry) {
     const w = this.world;
     const tower = w.room && w.city?.towerOfFn(w.room.plan.fi);
     if (!tower) return this.doToCity();
@@ -958,7 +961,8 @@ class App {
     if (!await w.exitToStreet(tower, exit)) return;
     this.roomTrail = [];
     this.hud.setView('CITY // ADDRESS SPACE');
-    this.select(tower.fnIndex, { fly: false, addr: this.seek ?? undefined, inspect: false });
+    const addr = restore ? restore.addr : this.seek;
+    this.select(tower.fnIndex, { fly: false, addr: addr ?? undefined, inspect: false, push: !restore });
     this.walkHint(w.nearEntrance());
   }
 
@@ -1214,10 +1218,11 @@ class App {
     const w = this.world;
     if (!e.drone && w.rig.mode === 'drone') w.rig.setMode('orbit');
     if (e.view === 'city') {
+      if (e.walking) return this.goStreet(e);
       await this.doToCity(false);
       if (e.drone) w.rig.setMode('drone');
       if (e.fi !== null) {
-        this.select(e.fi, { push: false, addr: e.addr ?? undefined, fly: !e.walking, inspect: !e.walking });
+        this.select(e.fi, { push: false, addr: e.addr ?? undefined });
       } else {
         this.world.clearFocus();
         this.sel = null;
@@ -1226,12 +1231,6 @@ class App {
           this.setSeekUi(e.addr);
           this.syncR2(e.addr);
         }
-      }
-      if (e.walking) {
-        const fi = e.fi ?? (e.addr === null ? -1 : this.model?.fnAt(e.addr) ?? -1);
-        const tower = this.world.city?.towerOfFn(fi) ?? this.world.city?.towers[0];
-        this.inspector.toggle(false, false);
-        if (tower) this.world.startStreet(tower);
       }
     } else if (e.view === 'constellation' && e.fi !== null) {
       await this.doOpenGraph(e.fi, false, e.addr ?? undefined);
