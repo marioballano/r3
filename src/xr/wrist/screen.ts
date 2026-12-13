@@ -43,7 +43,7 @@ interface Region {
 const RESOLUTION = 3;
 const HEADER = 52;
 export const MONO = '"JetBrains Mono", monospace';
-const ROW_HEIGHT: Record<RowStyle, number> = { title: 34, addr: 28, body: 25, code: 28, prompt: 32, dim: 25, group: 26, item: 30, actions: 64 };
+const ROW_HEIGHT: Record<RowStyle, number> = { title: 34, addr: 28, body: 25, code: 21, prompt: 32, dim: 25, group: 26, item: 30, actions: 64 };
 
 /** A canvas with matching ray and fingertip hit regions. */
 export class PanelSurface {
@@ -240,7 +240,7 @@ export class Screen extends PanelSurface {
       } else if (r.style === 'dim') {
         this.text(r.text, pad, cy, `500 16px ${MONO}`, '#b6c4df', 'transparent', W - pad * 2);
       } else if (r.style === 'code') {
-        this.text(r.text, pad, cy, `500 22px ${MONO}`, '#f4f8ff', 'transparent', W - pad * 2);
+        this.text(r.text, pad, cy, `500 18px ${MONO}`, '#f4f8ff', 'transparent', W - pad * 2);
       } else if (r.style === 'prompt') {
         g.fillStyle = '#17203a';
         g.fillRect(pad - 8, y + 3, W - (pad - 8) * 2, h - 6);

@@ -3,8 +3,8 @@ import type { Tab } from './tabs';
 import type { KeyboardState } from './terminalKeyboard';
 
 const OUTPUT_LINES = 160;
-const VISIBLE_LINES = 14;
-const OUTPUT_COLUMNS = 44;
+const VISIBLE_LINES = 19;
+const OUTPUT_COLUMNS = 54;
 const OUTPUT_WRAP = new RegExp(`.{1,${OUTPUT_COLUMNS}}`, 'gu');
 const MAX_COMMAND = 1024;
 type RunCommand = (command: string, write: (text: string) => void, cols: number) => Promise<void>;
