@@ -66,6 +66,9 @@ interface Hand {
   aim: THREE.Ray;
   aiming: boolean;
   pinchUntilFrame: number;
+  selectDown: boolean;
+  scenePinched: boolean;
+  scenePinchSelect: boolean;
   swimPinch: boolean;
   clippyPinched: boolean;
   clippyGrabSelect: boolean;
@@ -74,6 +77,17 @@ interface Hand {
   touch: HandTouch;
   pressed: boolean[];
   flickArmed: boolean;
+}
+
+interface ScenePinch {
+  midpoint: THREE.Vector3;
+  span: number;
+  handDepth: number;
+  pivot: THREE.Vector3;
+  eyeOffset: THREE.Vector3;
+  headOffset: THREE.Vector3;
+  scale: number;
+  maxScale: number;
 }
 
 // -------------------------------------------------------------------- tone mapping
@@ -152,6 +166,12 @@ export class XRMode {
   readonly terminal = new WristTerminal((command, write, cols) => this.app.command(command, write, cols));
   private readonly streetGesture = new StreetGesture();
   private readonly swim = new Swim();
+  private scenePinch: ScenePinch | null = null;
+  private readonly leftPinch = new THREE.Vector3();
+  private readonly rightPinch = new THREE.Vector3();
+  private readonly pinchMidpoint = new THREE.Vector3();
+  private readonly pinchPan = new THREE.Vector3();
+  private readonly pinchPosition = new THREE.Vector3();
   private engine;
   private renderer;
   private rig = new THREE.Group();
@@ -220,6 +240,7 @@ export class XRMode {
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
       const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pinchUntilFrame: 0, swimPinch: false,
+        selectDown: false, scenePinched: false, scenePinchSelect: false,
         clippyPinched: false, clippyGrabSelect: false, clippyTrackedAt: 0, clippyTouch: 'none',
         touch: new HandTouch(this.engine.scene), pressed: [], flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
@@ -243,6 +264,8 @@ export class XRMode {
         hand.dot.visible = false;
         hand.aiming = false;
         hand.pinchUntilFrame = 0;
+        hand.selectDown = hand.scenePinched = hand.scenePinchSelect = false;
+        this.scenePinch = null;
         hand.touch.clear();
         this.world.clearXrSelection();
         hand.swimPinch = false;
@@ -256,7 +279,10 @@ export class XRMode {
         if (i === this.active) this.active = this.hands.findIndex(candidate => candidate.source !== null);
       });
       ctl.addEventListener('selectstart', () => {
-        if (!hand.source?.hand || this.swim.active) return;
+        if (!hand.source?.hand) return;
+        hand.selectDown = true;
+        hand.scenePinchSelect = !!this.scenePinch;
+        if (this.scenePinch || this.swim.active) return;
         this.updateClippyGrab(hand, i);
         if (this.clippy.grabbedBy === i) return;
         hand.clippyGrabSelect = false;
@@ -266,6 +292,7 @@ export class XRMode {
       });
       ctl.addEventListener('select', () => this.onSelect(i));
       ctl.addEventListener('selectend', () => {
+        hand.selectDown = false;
         if (hand.pinchUntilFrame) hand.pinchUntilFrame = this.frame;
       });
       this.hands.push(hand);
@@ -368,10 +395,12 @@ export class XRMode {
     this.os.unmount();
     this.streetGesture.reset();
     this.swim.reset();
+    this.scenePinch = null;
     this.swimLift = 0;
     for (const hand of this.hands) {
       hand.touch.clear();
       hand.pinchUntilFrame = 0;
+      hand.selectDown = hand.scenePinched = hand.scenePinchSelect = false;
       hand.clippyPinched = false;
       hand.clippyGrabSelect = false;
       hand.clippyTrackedAt = 0;
@@ -442,6 +471,7 @@ export class XRMode {
   }
 
   private setScale(s: Scale, keepEye = true) {
+    this.scenePinch = null;
     const eye = this.headWorld();
     const yaw = this.headYaw();
     this.scaleMode = s;
@@ -495,6 +525,7 @@ export class XRMode {
   private onPlace(pos: THREE.Vector3, target: THREE.Vector3) {
     if (!this.renderer.xr.isPresenting || this.scaleMode === 'table') return;
     this.follow = false;
+    this.scenePinch = null;
     this.vel.set(0, 0, 0);
     this.lastEye = null;
     this.swimLift = 0;
@@ -518,14 +549,17 @@ export class XRMode {
     }
     if (this.world.view !== this.lastView) {
       this.lastView = this.world.view;
+      this.scenePinch = null;
       if (this.scaleMode === 'table') this.placeTable();
     }
     // walk mode re-enables the orbit controls when it ends; in a headset they stay off
     if (this.engine.controls.enabled) this.engine.controls.enabled = false;
     this.updateBlink(dt);
-    this.hands.forEach((hand, i) => this.updateClippyGrab(hand, i));
-    this.smoothTurn(dt);
-    this.locomotion(dt);
+    if (!this.updateScenePinch(dt)) {
+      this.hands.forEach((hand, i) => this.updateClippyGrab(hand, i));
+      this.smoothTurn(dt);
+      this.locomotion(dt);
+    }
     this.rig.updateMatrixWorld(true);
     // the virtual camera follows the head, except while a flight is driving it
     const cam = this.engine.camera;
@@ -559,7 +593,7 @@ export class XRMode {
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
     // WristOS: glance, pokes with the right index fingertip, screen refresh
     const right = this.hands.find((h, i) => h.source?.handedness === 'right' && this.clippy.grabbedBy !== i);
-    const touchEnabled = !this.swim.active && !this.follow && !this.world.transitioning;
+    const touchEnabled = !this.scenePinch && !this.swim.active && !this.follow && !this.world.transitioning;
     const tip = touchEnabled && right && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) ? TIP : null;
     this.os.update(dt, this.headWorld(), tip);
     const wristTouch = this.os.touch(tip);
@@ -752,6 +786,107 @@ export class XRMode {
     if (hand.swimPinch) return wrist?.position;
   }
 
+  private sceneGrip(side: 'left' | 'right', out: THREE.Vector3) {
+    const h = this.hands.find(hand => hand.source?.hand && hand.source.handedness === side);
+    if (!h) return false;
+    const joints = h.tracked.joints;
+    const thumb = joints['thumb-tip'], index = joints['index-finger-tip'], middle = joints['middle-finger-tip'];
+    h.scenePinched = !!(h.tracked.visible && thumb?.visible && index?.visible && (h.selectDown ||
+      (!closedHand(h.tracked, false) && fingerPinch(h.tracked, 'index', h.scenePinched) &&
+        (!middle?.visible || thumb.position.distanceToSquared(index.position) < thumb.position.distanceToSquared(middle.position)))));
+    if (!h.scenePinched || !thumb || !index) return false;
+    out.copy(thumb.position).lerp(index.position, 0.5);
+    return true;
+  }
+
+  private updateScenePinch(dt: number) {
+    const w = this.world;
+    const walking = w.rig.mode === 'walk';
+    const left = this.sceneGrip('left', this.leftPinch);
+    const right = this.sceneGrip('right', this.rightPinch);
+    if (!left || !right || (walking && (w.inPassage || w.rig.flying || this.follow)) || w.roomMap || w.transitioning || w.rig.walkBlocked ||
+      this.clippy.grabbedBy !== null || !this.app.status().ready) {
+      this.scenePinch = null;
+      return false;
+    }
+
+    const mid = this.pinchMidpoint.copy(this.leftPinch).lerp(this.rightPinch, 0.5);
+    const span = Math.max(0.10, this.leftPinch.distanceTo(this.rightPinch));
+    const grip = this.scenePinch;
+    if (!grip) {
+      if (span < 0.13) return false;
+      const direction = mid.clone().sub(this.headLocal);
+      const handDepth = Math.max(0.3, direction.length());
+      if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ);
+      direction.normalize().applyQuaternion(this.rig.quaternion);
+      const eye = this.headWorld();
+      const overview = this.tableAnchor();
+      const depth = Math.max(0.8 * this.S, overview.target.clone().sub(eye).dot(direction));
+      const pivot = w.xrNavigationAnchor(new THREE.Ray(eye, direction), depth, this.S * 0.24);
+      this.scenePinch = {
+        midpoint: mid.clone(), span, handDepth, pivot, eyeOffset: eye.sub(pivot),
+        headOffset: this.headLocal.clone().applyQuaternion(this.rig.quaternion),
+        scale: this.S, maxScale: Math.max(this.S, overview.S * 4),
+      };
+      for (const hand of this.hands) hand.scenePinchSelect = true;
+      w.clearXrSelection();
+      w.rig.stop();
+      this.follow = false;
+      this.blink = null;
+      this.turnRate = 0;
+      this.vel.set(0, 0, 0);
+      this.swim.reset();
+      audio.blip(730, 0.06, 'triangle', 0.07);
+      return true;
+    }
+
+    // Pivot around the point under the grips. On a table the model scales; in VR the viewer dollies.
+    const distance = grip.eyeOffset.length();
+    let ratio = grip.span / span;
+    if (!walking && this.scaleMode === 'table') {
+      this.S = THREE.MathUtils.clamp(grip.scale * ratio, 1, grip.maxScale);
+      ratio = this.S / grip.scale;
+      this.rig.scale.setScalar(this.S);
+    } else {
+      const minDistance = Math.min(distance, this.S * 0.35);
+      ratio = Math.max(minDistance / Math.max(distance, 0.001), ratio);
+    }
+    this.pinchPan.subVectors(mid, grip.midpoint).applyQuaternion(this.rig.quaternion);
+    const position = this.pinchPosition.copy(grip.pivot).addScaledVector(grip.eyeOffset, ratio)
+      .addScaledVector(grip.headOffset, -this.S)
+      .addScaledVector(this.pinchPan, -Math.max(this.S, distance * ratio / grip.handDepth));
+    if (walking) this.movePinchOnFoot(position, dt);
+    else {
+      this.rig.position.copy(position);
+      if (this.scaleMode !== 'table' && w.view === 'city') {
+        const eye = this.headWorld();
+        this.rig.position.add(w.collidePoint(eye.clone()).sub(eye));
+      }
+    }
+    this.engine.touch();
+    return true;
+  }
+
+  private movePinchOnFoot(position: THREE.Vector3, dt: number) {
+    const w = this.world, wr = w.rig;
+    const motion = position.sub(this.rig.position);
+    if (!wr.zeroGravity) motion.y = 0;
+    motion.clampLength(0, WALK * 1.5 * dt);
+    const steps = Math.ceil(motion.length() / WALK_STEP);
+    if (!steps) return;
+    motion.divideScalar(steps);
+    const eye = this.headWorld(), p = eye.clone(), from = eye.clone();
+    const aboveStreet = w.view === 'city' && this.swimLift > 0;
+    for (let i = 0; i < steps && !wr.walkBlocked; i++) {
+      from.copy(p);
+      p.add(motion);
+      if (aboveStreet) w.collideStreetSwim(p, eye.y - this.swimLift);
+      else wr.walkCollision(p, from);
+    }
+    this.rig.position.add(p.sub(eye));
+    this.lastEye = null;
+  }
+
   private swimTarget(dt: number, speed: number, planar: boolean) {
     const w = this.world;
     const blocked = this.clippy.grabbedBy !== null || w.transitioning || w.rig.walkBlocked || w.roomMap
@@ -928,7 +1063,7 @@ export class XRMode {
     const st = this.app.status();
     const walking = this.world.rig.mode === 'walk';
     const inside = walking && this.world.view === 'interior';
-    if (!st.ready || walking || this.swim.active || this.clippy.grabbedBy !== null || this.follow || this.world.transitioning || this.os.hovering || this.clippy.hovering) this.streetGesture.reset();
+    if (!st.ready || walking || this.scenePinch || this.swim.active || this.clippy.grabbedBy !== null || this.follow || this.world.transitioning || this.os.hovering || this.clippy.hovering) this.streetGesture.reset();
     else {
       const tracked = (side: 'left' | 'right') => this.hands.find(h => h.source?.hand && h.source.handedness === side)?.tracked;
       if (this.streetGesture.update(dt, tracked('left'), tracked('right'), this.headLocal, this.headLocalQ)) this.app.street();
@@ -994,7 +1129,7 @@ export class XRMode {
   }
 
   private routePointer(hand: Hand | undefined) {
-    const ray = hand?.aiming && !this.swim.active ? hand.aim : null;
+    const ray = hand?.aiming && !this.scenePinch && !this.swim.active ? hand.aim : null;
     const onWrist = this.os.ray(ray);
     const onClippy = this.clippy.ray(onWrist ? null : ray);
     if (onClippy && onClippy !== this.clippyHover) this.pulse(this.active, 0.1, 10);
@@ -1012,7 +1147,7 @@ export class XRMode {
 
   private onSelect(i: number) {
     const hand = this.hands[i];
-    if (!hand?.source || this.swim.active || hand.clippyGrabSelect) return;
+    if (!hand?.source || this.scenePinch || hand.scenePinchSelect || this.swim.active || hand.clippyGrabSelect) return;
     this.aim(hand);
     if (!hand.aiming) return;
     this.active = i;
@@ -1045,7 +1180,7 @@ export class XRMode {
     const hit = this.os.rayPoint ?? this.clippy.rayPoint ?? door?.point ?? this.world.hitPoint;
     const pick = this.world.hovered;
     this.hands.forEach((h, i) => {
-      h.laser.visible = h.aiming && !this.follow && !this.swim.active;
+      h.laser.visible = h.aiming && !this.follow && !this.scenePinch && !this.swim.active;
       h.dot.visible = false;
       if (!h.laser.visible) return;
       const on = i === this.active;
@@ -1124,7 +1259,7 @@ export class XRMode {
     return {
       view: w.view,
       scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
-      motion: this.swim.active ? 'SWIM ACTIVE' : undefined,
+      motion: this.scenePinch ? 'PAN AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
       walking,
       inside,
       room: room ? { fi: room.plan.fi, floor: room.floor, entry: room.block === room.plan.entry, addr: room.block.addr, zeroGravity: !!room.zeroGravity } : null,

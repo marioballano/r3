@@ -243,6 +243,7 @@ face buttons.
 | Hand movement | Action |
 |---|---|
 | Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
+| Pinch both index fingers to their thumbs | Move both hands together to drag the scene. Spread them apart to zoom in or bring them together to zoom out. |
 | Hold both hands open and shoulder-width in front of your chest, then lower both together | Enter street mode. You can also tap **Walk the streets** on WristOS. |
 | Make two loose fists or pinch each thumb to its middle finger, then pull back or push forward | Swim forward or backward. |
 | Push both hands down or sweep both up | Rise or sink. Push down firmly to lift off from the floor. |
@@ -255,6 +256,10 @@ Keep both hands closed through the stroke. Open either hand to reset for the nex
 swimming back. You can lift off in streets and rooms, pass over roofs in the city, and sink back to the floor.
 Room ceilings cap your rise, and corridors keep you on the passage floor. On foot, **STATUS** offers a way
 back to the street or city overview. An audio cue and **SWIM ACTIVE** on **STATUS** confirm both hands are engaged.
+
+Start the two-index pinch while looking toward the part of the city you want to explore. In VR, zoom moves
+your viewpoint toward or away from the city. In tabletop view it resizes the model. Release either pinch to
+stop. On foot, the gesture follows walk collisions and corridors retain their walking controls.
 
 ### WristOS
 

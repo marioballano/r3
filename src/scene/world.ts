@@ -1382,6 +1382,17 @@ export class World {
   /** Collision for the WebXR rig (same rules as the drone). */
   collidePoint(p: THREE.Vector3) {
     this.collide(p);
+    return p;
+  }
+
+  /** Sample the city once at the start of a two-hand pinch. */
+  xrNavigationAnchor(ray: THREE.Ray, fallbackDepth: number, minDepth: number) {
+    if (this.view === 'city' && this.city) {
+      this.raycaster.ray.copy(ray);
+      const hit = this.raycaster.intersectObject(this.city.mesh, false).find(candidate => candidate.distance >= minDepth);
+      if (hit) return hit.point;
+    }
+    return ray.at(fallbackDepth, new THREE.Vector3());
   }
 
   /** Airborne street swimming uses the same clearance as walking. */
