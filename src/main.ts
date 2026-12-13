@@ -117,6 +117,7 @@ class App {
   private plans = new Map<number, InteriorPlan>();
   private pendingRoomPlans = new Map<number, Promise<InteriorPlan | null>>();
   private roomSummaries = new Map<number, Promise<string>>();
+  private roomBytes = new Map<number, Promise<string>>();
   private entranceStrings = new Map<number, Promise<string[]>>();
   private roomTrail: ({ fi: number; addr: number } & RoomArrival)[] = [];
 
@@ -433,6 +434,7 @@ class App {
     this.plans.clear();
     this.pendingRoomPlans.clear();
     this.roomSummaries.clear();
+    this.roomBytes.clear();
     this.entranceStrings.clear();
     this.seek = null;
     this.walk = [];
@@ -813,12 +815,30 @@ class App {
     return pending;
   }
 
+  /** The outside view and the occupied room use the same material and pending data. */
+  private loadWallBytes(sock: R2Client, room: BlockRoom) {
+    const addr = room.block.addr;
+    let pending = this.roomBytes.get(addr);
+    if (!pending) {
+      pending = sock.cmd(`p8b @ ${addr} @e:scr.color=0`).then(({ text, err }) => err ? '' : text).catch(() => '');
+      this.roomBytes.set(addr, pending);
+      if (this.roomBytes.size > 64) this.roomBytes.delete(this.roomBytes.keys().next().value!);
+    }
+    void pending.then(text => {
+      if (!text && this.roomBytes.get(addr) === pending) this.roomBytes.delete(addr);
+      if (text && this.sock === sock) room.setBlockBytes(text);
+    });
+  }
+
   private async previewTower(tower: Tower) {
     const sock = this.sock;
     const model = this.model;
     if (!sock || !model || !this.ready) return;
     const plan = await this.getRoomPlan(sock, tower.fnIndex, tower.fn.addr).catch(() => null);
-    if (!plan || this.sock !== sock || !this.world.showEntranceVista(tower, plan, model, (addr) => this.readRoomSummary(sock, addr))) return;
+    if (!plan || this.sock !== sock) return;
+    const room = this.world.showEntranceVista(tower, plan, model, (addr) => this.readRoomSummary(sock, addr));
+    if (!room) return;
+    this.loadWallBytes(sock, room);
     const summary = await this.readRoomSummary(sock, plan.entry.addr);
     if (this.sock === sock) this.world.updateEntranceSummary(tower, summary);
   }
@@ -883,10 +903,7 @@ class App {
         ...arrival, pose: { pos: pose.pos.clone().add(at), target: pose.target.clone().add(at) },
       } : arrival);
       if (w.room !== room || this.sock !== sock) return;
-      void sock.cmd(`p8b @ ${block.addr} @e:scr.color=0`).then(({ text, err }) => {
-        const liveRoom = w.room;
-        if (!err && liveRoom?.plan === plan && liveRoom.block === block && this.sock === sock) liveRoom.setBlockBytes(text);
-      }).catch(() => {});
+      this.loadWallBytes(sock, room);
       if (walking) void summaryPending.then((text) => {
         const liveRoom = w.room;
         if (liveRoom?.plan === plan && liveRoom.block === block && this.sock === sock) liveRoom.setSummary(text);

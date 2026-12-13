@@ -37,7 +37,8 @@ try {
     if (!samples.some(([s]) => s < scale && s > 1) || samples.some(([, y, blink]) => blink || Math.abs(y - yaw) > 0.001))
       throw new Error('street descent changed heading or skipped intermediate scales');
   })()`);
-  await page.waitForFunction('!__r3.xr.follow && __r3.world.entranceVista');
+  await page.waitForFunction('!__r3.xr.follow && __r3.world.entranceVista?.room.wallBytes?.image.data.length');
+  console.log('Falling hex pairs loaded while outside the building');
   await page.evaluate(`(async () => {
     const a = __r3, {xr} = a;
     const landed = xr.headWorld();
@@ -45,6 +46,7 @@ try {
     if (xr.S !== 1 || Math.abs(xr.rig.position.y) > 0.001 || landed.distanceTo(xr.headWorld()) > 0.001)
       throw new Error('street landing jumped on first step');
     const w = a.world, room = w.entranceVista.room, parent = room.group.parent;
+    const bytes = room.wallBytes;
     const corridor = w.roomCorridors.get(room.exits[0])?.route;
     if (!corridor?.group.visible) throw new Error('missing corridor in street view');
     const door = room.doorwayPosition(room.exits.at(-1));
@@ -64,7 +66,7 @@ try {
           throw new Error('street crossing jumped ' + JSON.stringify({i, entering, previous, eye, yaw: xr.headYaw(), jumps, blink: xr.blink, passage: w.inPassage}));
         await Promise.resolve();
         if (w.rig.walkBlocked || a.busy) await new Promise(resolve => setTimeout(resolve, 5));
-        if ((w.room ?? w.entranceVista?.room) !== room || room.group.parent !== parent ||
+        if ((w.room ?? w.entranceVista?.room) !== room || room.group.parent !== parent || room.wallBytes !== bytes ||
             w.roomCorridors.get(room.exits[0])?.route !== corridor) throw new Error('room or exit rebuilt');
         if (entering ? eye.z < door.z - 0.55 : eye.z > door.z + 0.55) {
           crossed = true;

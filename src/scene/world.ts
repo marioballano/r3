@@ -524,8 +524,9 @@ export class World {
 
   showEntranceVista(tower: Tower, plan: InteriorPlan, model: Model, readSummary: (addr: number) => Promise<string>) {
     if (tower !== this.previewedTower || this.entranceVista || this.view !== 'city' || this.rig.mode !== 'walk') return false;
-    this.clipEntrance(tower, new BlockRoom(plan, plan.entry, model, '', null, readSummary, this.roomDesign));
-    return true;
+    const room = new BlockRoom(plan, plan.entry, model, '', null, readSummary, this.roomDesign);
+    this.clipEntrance(tower, room);
+    return room;
   }
 
   private clipEntrance(tower: Tower, room: BlockRoom) {
