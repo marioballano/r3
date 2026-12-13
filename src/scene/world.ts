@@ -711,18 +711,18 @@ export class World {
   }
 
   /** Drone collision: stay above ground, slide off buildings. */
-  private collide(p: THREE.Vector3) {
+  private collide(p: THREE.Vector3, floor = 1.5, clearance = 0.9) {
     if (this.view !== 'city' || !this.city) return; // the core / constellation float in open space
-    p.y = Math.max(p.y, 1.5);
+    p.y = Math.max(p.y, floor);
     for (const t of this.nearbyTowers(p)) {
-      const m = t.width / 2 + 0.9;
+      const m = t.width / 2 + clearance;
       const ox = p.x - t.pos.x;
       const oz = p.z - t.pos.z;
-      if (Math.abs(ox) < m && Math.abs(oz) < m && p.y < t.height + 0.9) {
+      if (Math.abs(ox) < m && Math.abs(oz) < m && p.y < t.height + clearance) {
         const px = m - Math.abs(ox);
         const pz = m - Math.abs(oz);
-        const py = t.height + 0.9 - p.y;
-        if (py < px && py < pz) p.y = t.height + 0.9;
+        const py = t.height + clearance - p.y;
+        if (py < px && py < pz) p.y = t.height + clearance;
         else if (px < pz) p.x = t.pos.x + Math.sign(ox || 1) * m;
         else p.z = t.pos.z + Math.sign(oz || 1) * m;
       }
@@ -1382,6 +1382,11 @@ export class World {
   /** Collision for the WebXR rig (same rules as the drone). */
   collidePoint(p: THREE.Vector3) {
     this.collide(p);
+  }
+
+  /** Airborne street swimming uses the same clearance as walking. */
+  collideStreetSwim(p: THREE.Vector3, floor: number) {
+    this.collide(p, floor, WALK_RADIUS);
   }
 
   private updateHover() {

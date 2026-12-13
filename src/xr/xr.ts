@@ -15,7 +15,7 @@ import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
 import type { ClippyVR } from '../ui/clippy';
 import type { WristApp, WristCtx } from './wrist/tabs';
-import { EYE_HEIGHT } from '../scene/interior';
+import { EYE_HEIGHT, WALK_RADIUS } from '../scene/interior';
 
 /**
  * WebXR: fly through the binary in a headset (VR) or over a table in your room (MR passthrough).
@@ -34,6 +34,7 @@ const GIANT = 12;
 /** on foot (walk mode), metres per second: walking, and running with the left grip */
 const WALK = 3.5;
 const RUN = 9;
+const SWIM_LIFT_THRESHOLD = 0.65;
 /** sub-step length for walk collisions (as on the desktop: arches and doorways are thin) */
 const WALK_STEP = 0.13;
 /** nominal eye-buffer size that screen-space line widths are measured against in the headset */
@@ -188,6 +189,7 @@ export class XRMode {
   private turnRate = 0;
   /** walk mode: last frame's eye, so stick and physical head motion both go through the walk collisions */
   private lastEye: THREE.Vector3 | null = null;
+  private swimLift = 0;
   private bar: HTMLElement | null = null;
   private clippyHover: 'body' | 'bubble' | null = null;
   private tipKey = '';
@@ -365,6 +367,7 @@ export class XRMode {
     this.os.unmount();
     this.streetGesture.reset();
     this.swim.reset();
+    this.swimLift = 0;
     for (const hand of this.hands) {
       hand.touch.clear();
       hand.pinchUntilFrame = 0;
@@ -493,6 +496,7 @@ export class XRMode {
     this.follow = false;
     this.vel.set(0, 0, 0);
     this.lastEye = null;
+    this.swimLift = 0;
     const d = target.clone().sub(pos);
     this.place(pos.clone(), Math.hypot(d.x, d.z) > 1e-3 ? yawToward(d) : this.headYaw());
     if (!this.blink) this.fade = 1;
@@ -547,7 +551,7 @@ export class XRMode {
       this.rig.updateMatrixWorld(true);
       if (!this.world.rig.flying) this.follow = false;
     }
-    const moving = this.vel.length() > 0.5 * SPEED[this.scaleMode] * this.S;
+    const moving = this.vel.length() > 0.5 * (this.world.rig.mode === 'walk' ? WALK : SPEED[this.scaleMode] * this.S);
     const turn = Math.max(Math.abs(this.turnRate) / TURN_RATE, Math.abs(this.swim.turn) * SWIM_TURN_RATE / TURN_RATE);
     const vignette = this.follow || this.world.transitioning ? 1 : Math.max(moving ? 0.6 : 0, turn * 0.65);
     this.vig += (vignette - this.vig) * Math.min(1, dt * 6);
@@ -765,6 +769,7 @@ export class XRMode {
   private locomotion(dt: number) {
     if (this.world.rig.mode === 'walk') return this.walkLocomotion(dt);
     this.lastEye = null;
+    this.swimLift = 0;
     const want = new THREE.Vector3();
     const L = this.side('left');
     const R = this.side('right');
@@ -817,9 +822,14 @@ export class XRMode {
    * detect the arches and doorways, so walking through an entrance enters the building.
    */
   private walkLocomotion(dt: number) {
-    const wr = this.world.rig;
+    const w = this.world;
+    const wr = w.rig;
     if (this.scaleMode !== 'life') this.setScale('life');
-    const busy = this.follow || wr.flying || wr.walkBlocked || this.world.transitioning;
+    const busy = this.follow || wr.flying || wr.walkBlocked || w.transitioning || w.roomMap;
+    const canLift = !busy && !wr.zeroGravity && !w.inPassage && (w.view === 'city' || !!w.room);
+    const eyeFloor = wr.walkFloor - EYE_HEIGHT + this.headLocal.y;
+    const liftLimit = w.room ? Math.max(0, w.room.ceilingY - WALK_RADIUS - eyeFloor) : Infinity;
+    const previousLift = canLift ? this.swimLift : 0;
     const want = new THREE.Vector3();
     const L = this.side('left');
     const R = this.side('right');
@@ -843,15 +853,24 @@ export class XRMode {
       const s = this.stick(this.gamepad(R)!);
       if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3 * WALK;
     }
-    const swim = this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity);
+    const swim = this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity && !canLift);
     if (this.swim.active && want.lengthSq() < 1e-6) want.copy(swim);
+    // Only a deliberate downward stroke lifts you off the floor. A horizontal stroke can still walk into a door.
+    if (canLift && previousLift === 0 && want.y < Math.max(SWIM_LIFT_THRESHOLD, Math.hypot(want.x, want.z) * 0.55)) {
+      want.y = this.vel.y = 0;
+    }
     if (busy) this.vel.set(0, 0, 0);
     else this.vel.lerp(want, 1 - Math.exp(-dt * 10));
+    const lift = previousLift + this.vel.y * dt;
+    this.swimLift = canLift ? THREE.MathUtils.clamp(lift, 0, liftLimit) : 0;
+    if (canLift && this.swimLift !== lift) this.vel.y = 0;
+    const airborne = previousLift > 0 || this.swimLift > 0;
+    const aboveStreet = airborne && w.view === 'city';
     const startX = this.rig.position.x;
     const startZ = this.rig.position.z;
     this.rig.position.addScaledVector(this.vel, dt);
-    // feet on the floor; a flight (the approach to the street) moves the rig itself
-    if (!this.follow && !wr.zeroGravity) this.rig.position.y = wr.walkFloor - EYE_HEIGHT;
+    // Floors carry the rig except during a camera flight. Swim lift is relative to that floor.
+    if (!this.follow && !wr.zeroGravity) this.rig.position.y = wr.walkFloor - EYE_HEIGHT + this.swimLift;
     this.rig.updateMatrixWorld(true);
     const eye = this.headWorld();
     if (this.lastEye && !busy) {
@@ -865,18 +884,23 @@ export class XRMode {
         for (let i = 0; i < steps && !wr.walkBlocked; i++) {
           from.copy(p);
           p.add(d);
-          wr.walkCollision(p, from);
+          if (aboveStreet) w.collideStreetSwim(p, eyeFloor);
+          else wr.walkCollision(p, from);
         }
         this.rig.position.x += p.x - eye.x;
         this.rig.position.z += p.z - eye.z;
         // a corridor ramp or the room just entered changes the floor under the feet
+        if (aboveStreet) {
+          this.swimLift = Math.max(0, p.y - eyeFloor);
+          if (p.y > eye.y && this.vel.y < 0) this.vel.y = 0;
+        }
         if (wr.zeroGravity) this.rig.position.y += p.y - eye.y;
-        else if (!this.follow) this.rig.position.y = wr.walkFloor - EYE_HEIGHT;
+        else if (!this.follow) this.rig.position.y = wr.walkFloor - EYE_HEIGHT + this.swimLift;
         this.rig.updateMatrixWorld(true);
       }
     }
     this.lastEye = busy || wr.mode !== 'walk' ? null : this.headWorld();
-    const moved = !busy && !wr.zeroGravity && !wr.walkBlocked && want.lengthSq() > 0;
+    const moved = !busy && !airborne && !wr.zeroGravity && !wr.walkBlocked && want.lengthSq() > 0;
     wr.walkStride(moved ? Math.hypot(this.rig.position.x - startX, this.rig.position.z - startZ) : 0, dt, speed, sprint);
     if (this.vel.lengthSq() > 1e-4) this.engine.touch();
   }

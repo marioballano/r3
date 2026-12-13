@@ -374,6 +374,7 @@ export class BlockRoom {
   }
 
   get floorY() { return this.group.position.y; }
+  get ceilingY() { return this.floorY + this.design.height; }
 
   touch(point: THREE.Vector3, radius: number, useExit: (exit: RoomExit) => void): TouchSurface | null {
     const local = point.clone().sub(this.group.position);
