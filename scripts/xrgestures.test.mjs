@@ -307,3 +307,39 @@ test('a steady side hold jumps on release and aiming survives a moving wrist', (
   thumb.x -= 0.06;
   assert.equal(stick.update(hand, right, 1 / 60, true), 'jump');
 });
+
+test('pushing a pinch backs up, and the open return stroke cannot undo it', () => {
+  const crawl = new Crawl(), dir = new Vector3(0, 0, -1), l = new Vector3(-0.2, 1, -0.2);
+  for (let i = 0; i < 30; i++) {
+    l.z -= 0.009;
+    crawl.update(1 / 90, dir, l, undefined, true, false, true);
+    assert.ok(crawl.power <= 0);
+  }
+  assert.ok(crawl.power < -0.8);
+  for (let i = 0; i < 22; i++) {
+    l.z += 0.012;
+    crawl.update(1 / 90, dir, l, undefined, false, false, true);
+    assert.equal(crawl.power, 0);
+  }
+});
+
+test('both hands push to reverse the alternating crawl, resting restores forward', () => {
+  const crawl = new Crawl(), dir = new Vector3(0, 0, -1);
+  const a = new Vector3(-0.2, 1, -0.2), b = new Vector3(0.2, 1, -0.2);
+  const step = () => crawl.update(1 / 72, dir, a, b, false, false, true);
+  for (let i = 0; i < 18; i++) { a.z -= 0.01; b.z -= 0.01; step(); }
+  assert.ok(crawl.power < -0.6);
+  for (const sign of [-1, 1]) {
+    let travel = 0;
+    for (let i = 0; i < 144; i++) {
+      a.z = -0.38 + Math.sin(i * 0.1) * 0.12;
+      b.z = -0.38 - Math.sin(i * 0.1) * 0.12;
+      step();
+      assert.ok(crawl.power * sign >= 0);
+      travel += crawl.power;
+    }
+    assert.ok(sign * travel > 50);
+    a.z = b.z = -0.38;
+    for (let i = 0; i < 100; i++) step();
+  }
+});

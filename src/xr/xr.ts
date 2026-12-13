@@ -1111,8 +1111,8 @@ export class XRMode {
       if (offset.y < -1.1 || offset.y > 0.4) return;
       return joint.position;
     };
-    const grabL = !!(left?.objectPinched || left?.selectDown);
-    const grabR = !!(right?.objectPinched || right?.selectDown);
+    const grasp = (h?: Hand) => !!h && (h.objectPinched || h.selectDown || swimGrip(h.tracked));
+    const grabL = grasp(left), grabR = grasp(right);
     // Two simultaneous pinches still start a pan. An established hand-over-hand pull
     // can overlap the next grab briefly without switching to zoom or twist.
     if (grabL && grabR && !this.crawl.active) return this.crawl.reset();

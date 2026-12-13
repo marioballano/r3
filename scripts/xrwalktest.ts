@@ -89,10 +89,11 @@ try {
       const start = target.clone();
       start.x += ${offset};
       start.z -= door.nz * 2;
-      const grabbing = '${side}' === 'grab';
+      const reverse = '${side}' === 'push';
+      const grabbing = reverse || '${side}' === 'grab';
       if (grabbing) {
         const at = room.spawn().pos;
-        w.rig.place(at, target);
+        w.rig.place(at, reverse ? at.clone().multiplyScalar(2).sub(target) : target);
       } else w.rig.place(start, target.clone().setX(start.x));
       const expected = door.destination?.block.addr;
       const input = y => {
@@ -114,11 +115,11 @@ try {
             const left = h.source.handedness === 'left';
             const phase = (i + (left ? 0 : 24)) % 48;
             const held = phase < 18;
-            const z = grabbing ? -0.52 + Math.min(phase, 18, 48 - phase) * 0.018
+            const z = grabbing ? (reverse ? -0.18 : -0.52) + Math.min(phase, 18, 48 - phase) * (reverse ? -0.018 : 0.018)
               : -0.32 + (left ? 1 : -1) * 0.13 * Math.sin(i * 0.15);
             if (grabbing) {
               const pinch = h.source.hand.get('thumb-tip').pose;
-              const tip = h.source.hand.get('index-finger-tip').pose;
+              const tip = h.source.hand.get(reverse && !left ? 'middle-finger-tip' : 'index-finger-tip').pose;
               pinch[0] = held ? tip[0] : tip[0] * 0.6;
               pinch[2] = held ? tip[2] : tip[2] + 0.08;
               h.tracked.joints.wrist.visible = phase < 27 || phase > 43;
@@ -189,14 +190,14 @@ try {
         'index-finger-phalanx-proximal': [x, 1.3, -0.40],
         'index-finger-tip': [x, 1.3, -0.48],
         'middle-finger-phalanx-proximal': [x, 1.3, -0.40],
-        'middle-finger-tip': [x, 1.3, -0.48], 'ring-finger-tip': [x, 1.3, -0.48]
+        'middle-finger-tip': [x * 1.12, 1.3, -0.48], 'ring-finger-tip': [x * 1.23, 1.3, -0.48]
       });
     }
     return __xr.frames;
   })()`);
   await page.waitForFunction('__xr.frames > ' + (frame + 3));
   await walk('TRUE', 'grab', 0);
-  await walk('BACK', 'grab', 0);
+  await walk('BACK', 'push', 0);
   await walk('FALSE', 'crawl', -0.89);
   await walk('BACK', 'crawl', 0.89);
   await page.evaluate(`__xr.track('right', {

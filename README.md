@@ -257,6 +257,7 @@ face buttons.
 | On foot, pull one arm back as the other reaches forward | Crawl toward the door you face. Keep alternating to follow the corridor. |
 | On foot, pinch one index finger to its thumb and pull toward your chest | Pull yourself forward. Open the hand, reach ahead and repeat with the other hand. |
 | In flight, pull one closed hand back while the other reaches forward | Turn toward the hand you pull back. |
+| Pinch and push away, then release and repeat with the other hand | Crawl backward without turning. With open hands, push both away together, then alternate. Pause for a second to reset to forward. |
 | Walk or swim through a lit arch, touch it, or point and pinch at it from nearby | Enter the building or take the room exit. |
 | Touch the city floor, or point at it and pinch | Descend to street level near the spot you picked. |
 | Point at open sky from the street and pinch | Return to the city overview. |

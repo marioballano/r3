@@ -246,7 +246,7 @@ const help: Tab = {
         { text: 'Hold still for the ring · lift thumb to jump', style: 'dim' },
         { text: 'Two pinches · drag to pan · twist to turn · spread to zoom', style: 'dim' },
         { text: 'Open hands · sweep back to swim · reach forward to reset', style: 'dim' },
-        { text: c.walking ? 'Crawl · pull left then right, open or pinching' : 'Close both hands for reverse and precise steering', style: 'dim' },
+        { text: c.walking ? 'Crawl · alternate pinches · pull ahead or push back' : 'Close both hands for reverse and precise steering', style: 'dim' },
         { text: c.walking ? 'Walk through doors · point and pinch to skip the walk' : 'Hold both hands open, then lower them for street', style: 'dim' },
         { text: 'CONTROLLERS', style: 'group' },
         ...lines.filter(Boolean).map((text): Row => ({ text, style: 'dim' })),
