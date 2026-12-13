@@ -290,6 +290,10 @@ over his head and are read aloud as on the desktop. Point at a long reply and pu
 pages also turn by themselves. Questions go through the same r2ai tools as on the desktop, so "take me to main"
 flies you there in the headset.
 
+To move Clippy, reach for him with either hand and pinch your thumb and index finger together beside him.
+Move your hand while holding the pinch, then open your fingers to leave him there. Dismiss and summon him
+again to bring him back beside you.
+
 Talking needs browser speech recognition over HTTPS or localhost (see above), with microphone permission for
 the site. If the headset browser has no speech recognition, the CLIPPY tab and his bubble say so.
 

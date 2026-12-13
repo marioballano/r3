@@ -20,6 +20,7 @@ const FOLLOW_AFTER = 0.65;
 const SIZE = 0.09;
 /** pointing at him: a sphere this size (metres) around him */
 const HIT_RADIUS = 0.14;
+const GRAB_RADIUS = HIT_RADIUS + 0.04;
 const BUBBLE_W = 0.44;
 const PAGE_LINES = 7;
 const PAGE_TIME = 8_000;
@@ -161,6 +162,7 @@ export class XRClippy {
   private ring: THREE.Mesh;
   private anchorYaw = 0;
   private following = false;
+  private wasSummoned = false;
   private arrival = 0;
   private placed = false;
   private reaction: ClippyVR['reaction'] = null;
@@ -171,6 +173,10 @@ export class XRClippy {
   private raycaster = new THREE.Raycaster();
   private sphere = new THREE.Sphere();
   private tap = 0;
+  grabbedBy: number | null = null;
+  private readonly grabOffset = new THREE.Vector3();
+  private readonly dropPoint = new THREE.Vector3();
+  private dropped = false;
   private lastBodyActivation = -Infinity;
   private lastBodyTap = false;
   /** where the ray meets him or his bubble (world), if it does */
@@ -210,6 +216,12 @@ export class XRClippy {
   update(dt: number, t: number, head: THREE.Vector3, headQ: THREE.Quaternion, eye: THREE.Vector3, clippy: ClippyVR | null) {
     const { damp } = THREE.MathUtils;
     const summoned = !!clippy?.isSummoned;
+    if (summoned && !this.wasSummoned) {
+      this.placed = false;
+      this.following = false;
+      this.dropped = false;
+    }
+    this.wasSummoned = summoned;
     this.arrival = damp(this.arrival, Number(summoned), 5, dt);
     if (!summoned && this.arrival < 0.01) {
       this.hide();
@@ -218,24 +230,12 @@ export class XRClippy {
     const figure = this.figure ?? this.build();
     this.root.visible = true;
 
-    // lazy follow: stay put until the head turns well away, then glide back in front
-    const yaw = yawOf(headQ);
-    if (!this.placed) {
-      this.anchorYaw = yaw;
-      this.placed = true;
-    }
-    const off = wrap(yaw - this.anchorYaw);
-    if (Math.abs(off) > FOLLOW_AFTER) this.following = true;
-    if (this.following) {
-      this.anchorYaw = wrap(this.anchorYaw + off * (1 - Math.exp(-3 * dt)));
-      if (Math.abs(off) < 0.05) this.following = false;
-    }
-    const spot = SPOT.clone();
-    spot.z -= 0.5 * (1 - this.arrival); // arrives from a little further out
-    spot.applyAxisAngle(UP, this.anchorYaw).add(head);
-    spot.y += 0.012 * Math.sin(t * 1.5);
-    const k = this.arrival < 0.02 || this.root.position.lengthSq() === 0 ? 1 : 1 - Math.exp(-4 * dt);
-    this.root.position.lerp(spot, k);
+    // A placed Clippy stays at the same point in the scene as the headset rig moves.
+    const held = this.grabbedBy !== null;
+    if (this.dropped) {
+      this.root.position.copy(this.dropPoint);
+      this.root.parent?.worldToLocal(this.root.position);
+    } else if (!held) this.followHead(dt, t, head, headQ);
     this.root.updateMatrixWorld(true);
 
     // face the eyes, with a little sway
@@ -253,13 +253,13 @@ export class XRClippy {
     const addressing = !!clippy?.addressing;
     figure.animate(dt, t, { still: false, addressing, emphasis: addressing ? 1 : 0, face: listening ? 'interested' : undefined });
 
-    // a ring around him while he listens (pulsing), faint while you point at him
     const ringMat = this.ring.material as THREE.MeshBasicMaterial;
-    ringMat.opacity = damp(ringMat.opacity, listening ? 0.55 + 0.35 * Math.sin(t * 6) : Math.max(this.tap, this.hover === 'body' ? 0.35 : 0), 10, dt);
-    ringMat.color.set(listening ? 0xff2bd6 : 0x00f0ff);
+    const glow = held ? 0.8 : listening ? 0.55 + 0.35 * Math.sin(t * 6) : Math.max(this.tap, this.hover === 'body' ? 0.35 : 0);
+    ringMat.opacity = damp(ringMat.opacity, glow, 10, dt);
+    ringMat.color.set(listening && !held ? 0xff2bd6 : 0x00f0ff);
     this.ring.visible = ringMat.opacity > 0.01;
     this.ring.lookAt(eye);
-    this.ring.scale.setScalar(listening ? 1 + 0.06 * Math.sin(t * 6) : 1);
+    this.ring.scale.setScalar(listening && !held ? 1 + 0.06 * Math.sin(t * 6) : 1);
 
     // the bubble, over his head and facing you
     const b = summoned ? clippy!.vrFrame() : null;
@@ -281,6 +281,48 @@ export class XRClippy {
     } else if (!b) this.text = '';
   }
 
+  /** Follow the headset until the user picks a place for Clippy. */
+  private followHead(dt: number, t: number, head: THREE.Vector3, headQ: THREE.Quaternion) {
+    const yaw = yawOf(headQ);
+    if (!this.placed) {
+      this.anchorYaw = yaw;
+      this.placed = true;
+    }
+    const off = wrap(yaw - this.anchorYaw);
+    if (Math.abs(off) > FOLLOW_AFTER) this.following = true;
+    if (this.following) {
+      this.anchorYaw = wrap(this.anchorYaw + off * (1 - Math.exp(-3 * dt)));
+      if (Math.abs(off) < 0.05) this.following = false;
+    }
+    const spot = SPOT.clone();
+    spot.z -= 0.5 * (1 - this.arrival); // arrives from a little further out
+    spot.applyAxisAngle(UP, this.anchorYaw).add(head);
+    spot.y += 0.012 * Math.sin(t * 1.5);
+    const k = this.arrival < 0.02 || this.root.position.lengthSq() === 0 ? 1 : 1 - Math.exp(-4 * dt);
+    this.root.position.lerp(spot, k);
+  }
+
+  tryGrab(hand: number, pinch: THREE.Vector3) {
+    if (this.grabbedBy !== null || !this.root.visible || this.arrival < 0.5 ||
+      this.root.position.distanceToSquared(pinch) > GRAB_RADIUS ** 2) return false;
+    this.grabOffset.subVectors(this.root.position, pinch);
+    this.dropped = false;
+    this.grabbedBy = hand;
+    return true;
+  }
+
+  moveGrab(pinch: THREE.Vector3) {
+    this.root.position.copy(pinch).add(this.grabOffset);
+  }
+
+  releaseGrab(hand: number) {
+    if (this.grabbedBy !== hand) return false;
+    this.root.getWorldPosition(this.dropPoint);
+    this.grabbedBy = null;
+    this.dropped = true;
+    return true;
+  }
+
   private turnPage() {
     this.bubble.page = (this.bubble.page + 1) % this.bubble.pages;
     this.pageAt = performance.now();
@@ -292,6 +334,9 @@ export class XRClippy {
     this.shown = false;
     this.placed = false;
     this.following = false;
+    this.wasSummoned = false;
+    this.grabbedBy = null;
+    this.dropped = false;
     this.arrival = 0;
     this.text = '';
     this.root.position.set(0, 0, 0);
@@ -303,7 +348,7 @@ export class XRClippy {
   }
 
   private activateBody(clippy: ClippyVR, tap: boolean) {
-    if (tap) this.tap = 1;
+    if (this.grabbedBy !== null) return;
     const now = performance.now();
     // Both hands and the native pinch can report the same poke.
     if ((tap || this.lastBodyTap) && now - this.lastBodyActivation < 250) return;
@@ -312,15 +357,22 @@ export class XRClippy {
     clippy.talk();
   }
 
-  touch(point: THREE.Vector3, radius: number, clippy: ClippyVR | null): TouchSurface | null {
-    if (!clippy || !this.root.visible || this.arrival < 0.5) return null;
+  finishTap(clippy: ClippyVR) {
+    this.activateBody(clippy, true);
+  }
+
+  touch(point: THREE.Vector3, radius: number, clippy: ClippyVR | null, talkOnContact: boolean): TouchSurface | null {
+    if (!clippy?.isSummoned || !this.root.visible || this.arrival < 0.5) return null;
     const center = this.root.getWorldPosition(new THREE.Vector3());
     const extent = this.root.getWorldScale(new THREE.Vector3()).x * HIT_RADIUS;
     const normal = point.clone().sub(center);
     if (normal.lengthSq() > (extent + radius) ** 2) return null;
     if (normal.lengthSq() > 0) normal.normalize();
     else normal.set(0, 1, 0);
-    return { key: this.root, point: center.addScaledVector(normal, extent), normal, use: () => this.activateBody(clippy, true) };
+    return { key: this.root, point: center.addScaledVector(normal, extent), normal, use: () => {
+      this.tap = 1;
+      if (talkOnContact) this.finishTap(clippy);
+    } };
   }
 
   /** The pointing hand's ray: whether it is on him or his bubble (which then take it from the world). */

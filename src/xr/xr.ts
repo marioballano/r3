@@ -65,6 +65,9 @@ interface Hand {
   aiming: boolean;
   pinchUntilFrame: number;
   swimPinch: boolean;
+  clippyPinched: boolean;
+  clippySelectUntil: number;
+  clippyTouch: 'none' | 'tap' | 'grab';
   touch: HandTouch;
   pressed: boolean[];
   flickArmed: boolean;
@@ -91,6 +94,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const FORWARD = new THREE.Vector3(0, 0, -1);
 const TIP = new THREE.Vector3();
 const KNUCKLE = new THREE.Vector3();
+const GRAB_POINT = new THREE.Vector3();
 const FINGERTIPS = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip', 'thumb-tip'] as const;
 const yawOf = (q: THREE.Quaternion) => {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
@@ -212,6 +216,7 @@ export class XRMode {
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
       const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pinchUntilFrame: 0, swimPinch: false,
+        clippyPinched: false, clippySelectUntil: 0, clippyTouch: 'none',
         touch: new HandTouch(this.engine.scene), pressed: [], flickArmed: true };
       // the laser lives in the rig: it starts at the glove's knuckle lens, not the controller
       hand.laser.visible = false;
@@ -228,6 +233,7 @@ export class XRMode {
       });
       ctl.addEventListener('disconnected', () => {
         if (hand.source?.handedness === 'left') this.os.unmount();
+        this.clippy.releaseGrab(i);
         hand.source = null;
         hand.laser.visible = false;
         hand.dot.visible = false;
@@ -236,6 +242,9 @@ export class XRMode {
         hand.touch.clear();
         this.world.clearXrSelection();
         hand.swimPinch = false;
+        hand.clippyPinched = false;
+        hand.clippySelectUntil = 0;
+        hand.clippyTouch = 'none';
         this.swim.reset();
         this.gloves.detach(hand.mount);
         hand.pressed.length = 0;
@@ -243,6 +252,9 @@ export class XRMode {
       });
       ctl.addEventListener('selectstart', () => {
         if (!hand.source?.hand || this.swim.active) return;
+        this.updateClippyGrab(hand, i);
+        if (this.clippy.grabbedBy === i) return;
+        hand.clippySelectUntil = 0;
         // Keep the last pointing ray as the index curls in to meet the thumb.
         if (!hand.aiming) this.aim(hand);
         if (hand.aiming) hand.pinchUntilFrame = Infinity;
@@ -354,6 +366,9 @@ export class XRMode {
     for (const hand of this.hands) {
       hand.touch.clear();
       hand.pinchUntilFrame = 0;
+      hand.clippyPinched = false;
+      hand.clippySelectUntil = 0;
+      hand.clippyTouch = 'none';
     }
     const live = this.app.live?.();
     if (live) live.source.editing = false;
@@ -500,6 +515,7 @@ export class XRMode {
     // walk mode re-enables the orbit controls when it ends; in a headset they stay off
     if (this.engine.controls.enabled) this.engine.controls.enabled = false;
     this.updateBlink(dt);
+    this.hands.forEach((hand, i) => this.updateClippyGrab(hand, i));
     this.smoothTurn(dt);
     this.locomotion(dt);
     this.rig.updateMatrixWorld(true);
@@ -534,7 +550,7 @@ export class XRMode {
     this.vig += (vignette - this.vig) * Math.min(1, dt * 6);
     this.comfort.material.uniforms.uVig.value = this.vig * 0.85;
     // WristOS: glance, pokes with the right index fingertip, screen refresh
-    const right = this.hands.find((h) => h.source?.handedness === 'right');
+    const right = this.hands.find((h, i) => h.source?.handedness === 'right' && this.clippy.grabbedBy !== i);
     const touchEnabled = !this.swim.active && !this.follow && !this.world.transitioning;
     const tip = touchEnabled && right && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) ? TIP : null;
     this.os.update(dt, this.headWorld(), tip);
@@ -556,18 +572,62 @@ export class XRMode {
     });
   }
 
+  private updateClippyGrab(hand: Hand, i: number) {
+    if (!hand.source?.hand) return;
+    const { 'thumb-tip': thumb, 'index-finger-tip': index } = hand.tracked.joints;
+    const wasPinched = hand.clippyPinched;
+    const pinched = hand.tracked.visible && !!thumb?.visible && !!index?.visible &&
+      thumb.position.distanceToSquared(index.position) <= (wasPinched ? 0.042 : 0.026) ** 2;
+    hand.clippyPinched = pinched;
+    const summoned = !!this.app.clippy()?.isSummoned;
+    if (!pinched || !summoned) {
+      if (this.clippy.releaseGrab(i)) hand.clippySelectUntil = performance.now() + 300;
+      return;
+    }
+
+    // Both joint positions and Clippy use the rig's unscaled reference space.
+    GRAB_POINT.copy(thumb.position).lerp(index.position, 0.5);
+    if (this.clippy.grabbedBy === i) this.clippy.moveGrab(GRAB_POINT);
+    else if (!wasPinched && !this.swim.active && !this.follow && !this.world.transitioning &&
+      this.clippy.tryGrab(i, GRAB_POINT)) {
+      hand.clippyTouch = 'grab';
+      hand.clippySelectUntil = Infinity;
+      hand.pinchUntilFrame = 0;
+      this.world.clearXrSelection();
+      this.gloves.select(hand.mount);
+      audio.blip(615, 0.045, 'triangle', 0.065);
+    }
+  }
+
   private touchHands(dt: number, enabled: boolean, wristTouch: TouchSurface | null) {
     const clippy = this.app.clippy();
     const radius = Math.min(1.8, this.S * 0.014);
     for (const [i, hand] of this.hands.entries()) {
+      if (this.clippy.grabbedBy === i) {
+        hand.touch.update(dt, null, this.S);
+        continue;
+      }
+      const tracked = !!hand.source?.hand;
       let hit = hand.source?.handedness === 'right' ? wristTouch : null;
       if (hand.source && enabled && !hit) {
         // A controller grip is already a closed hand. Use the pointing finger to poke with it.
-        const tips = hand.source.hand ? FINGERTIPS : FINGERTIPS.slice(0, 1);
+        const tips = tracked ? FINGERTIPS : FINGERTIPS.slice(0, 1);
         for (const finger of tips) {
           if (!this.gloves.jointWorld(hand.mount, finger, TIP)) continue;
-          hit = this.clippy.touch(TIP, this.S * 0.014, clippy) ?? this.world.xrTouch(TIP, radius);
+          hit = this.clippy.touch(TIP, this.S * 0.014, clippy, !tracked) ?? this.world.xrTouch(TIP, radius);
           if (hit) break;
+        }
+      }
+      if (tracked) {
+        // A bare-finger tap talks on withdrawal. The same contact can become a grab while held.
+        if (!enabled || !hand.tracked.visible) {
+          if (hand.clippyTouch === 'tap') hand.clippyTouch = 'none';
+        } else if (hit?.key === this.clippy.root) {
+          if (hand.clippyTouch === 'grab') hit = null;
+          else hand.clippyTouch = 'tap';
+        } else {
+          if (hand.clippyTouch === 'tap' && !hand.clippyPinched && clippy?.isSummoned) this.clippy.finishTap(clippy);
+          hand.clippyTouch = 'none';
         }
       }
       if (hand.touch.update(dt, hit, this.S)) {
@@ -677,7 +737,7 @@ export class XRMode {
 
   private swimTarget(dt: number, speed: number, planar: boolean) {
     const w = this.world;
-    const blocked = this.blink || this.follow || w.transitioning || w.rig.flying || w.rig.walkBlocked || w.roomMap
+    const blocked = this.blink || this.follow || this.clippy.grabbedBy !== null || w.transitioning || w.rig.flying || w.rig.walkBlocked || w.roomMap
       || (!this.swim.active && (this.os.hovering || this.clippy.hovering));
     if (blocked) {
       this.swim.reset();
@@ -819,7 +879,7 @@ export class XRMode {
     const st = this.app.status();
     const walking = this.world.rig.mode === 'walk';
     const inside = walking && this.world.view === 'interior';
-    if (!st.ready || walking || this.swim.active || this.follow || this.world.transitioning || this.os.hovering || this.clippy.hovering) this.streetGesture.reset();
+    if (!st.ready || walking || this.swim.active || this.clippy.grabbedBy !== null || this.follow || this.world.transitioning || this.os.hovering || this.clippy.hovering) this.streetGesture.reset();
     else {
       const tracked = (side: 'left' | 'right') => this.hands.find(h => h.source?.hand && h.source.handedness === side)?.tracked;
       if (this.streetGesture.update(dt, tracked('left'), tracked('right'), this.headLocal, this.headLocalQ)) this.app.street();
@@ -854,6 +914,10 @@ export class XRMode {
   }
 
   private aim(hand: Hand) {
+    if (hand.clippySelectUntil === Infinity) {
+      hand.aiming = false;
+      return;
+    }
     if (hand.pinchUntilFrame >= this.frame && hand.tracked.visible && hand.aiming) return;
     hand.pinchUntilFrame = 0;
     hand.aiming = false;
@@ -899,7 +963,7 @@ export class XRMode {
 
   private onSelect(i: number) {
     const hand = this.hands[i];
-    if (!hand?.source || this.swim.active) return;
+    if (!hand?.source || this.swim.active || performance.now() < hand.clippySelectUntil) return;
     this.aim(hand);
     if (!hand.aiming) return;
     this.active = i;
