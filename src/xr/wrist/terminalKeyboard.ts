@@ -6,6 +6,7 @@ const HEX = ['ABC', 'D789', 'E456F', '0123'];
 const PAD = 14;
 const KEY = 46;
 const LETTER_WIDTH = 470;
+const PRESS_FLASH_MS = 170;
 
 export interface KeyboardState {
   shifted: boolean;
@@ -15,25 +16,41 @@ export interface KeyboardState {
 
 export class TerminalKeyboard extends PanelSurface {
   private drawn = '';
+  private readonly flashes = new Map<string, number>();
 
   constructor(metres: number) {
     super(metres, 640, 308, 'wristos-terminal-keyboard');
   }
 
+  flash(region: string, now: number) {
+    this.flashes.set(region.toLowerCase(), now + PRESS_FLASH_MS);
+  }
+
+  expireFlashes(now: number) {
+    let changed = false;
+    for (const [region, until] of this.flashes) {
+      if (now < until) continue;
+      this.flashes.delete(region);
+      changed = true;
+    }
+    return changed;
+  }
+
   draw({ shifted, mode, busy }: KeyboardState, hover: string | null) {
-    const key = `${shifted}:${mode}:${busy}:${hover}`;
+    const key = JSON.stringify([shifted, mode, busy, hover, ...this.flashes.keys()]);
     if (key === this.drawn) return;
     this.drawn = key;
     this.glass();
     this.g.textAlign = 'center';
     this.g.textBaseline = 'middle';
-    const paint = (label: string, action: string | null, x: number, y: number, w: number, h: number, accent = false) => {
-      const id = action ? `term:${action}` : null;
-      this.g.fillStyle = id && id === hover ? '#743568' : accent ? '#20596c' : '#172744';
+    const paint = (label: string, action: string, x: number, y: number, w: number, h: number, accent = false, disabled = false) => {
+      const id = `term:${action}`;
+      const pressed = this.flashes.has(id.toLowerCase());
+      this.g.fillStyle = pressed ? '#b8fff0' : id === hover ? '#743568' : accent ? '#20596c' : '#172744';
       this.g.fillRect(x + 2, y + 2, w - 4, h - 4);
-      const size = action?.startsWith('char:') || action === 'erase' ? 26 : accent ? 22 : 17;
-      this.text(label, x + w / 2, y + h / 2, `600 ${size}px ${MONO}`, '#f4faff', 'transparent', w - 12);
-      if (id) this.regions.push({ id, x0: x, y0: y, x1: x + w, y1: y + h });
+      const size = action.startsWith('char:') || action === 'erase' ? 26 : accent ? 22 : 17;
+      this.text(label, x + w / 2, y + h / 2, `600 ${size}px ${MONO}`, pressed ? '#071d24' : '#f4faff', 'transparent', w - 12);
+      if (!disabled) this.regions.push({ id, x0: x, y0: y, x1: x + w, y1: y + h });
     };
     const width = this.width - 2 * PAD;
     const tools = [['Previous cmd', 'prev'], ['Next cmd', 'next'], ['Output ▲', 'older'], ['Output ▼', 'newer']];
@@ -43,7 +60,7 @@ export class TerminalKeyboard extends PanelSurface {
     const right = PAD + LETTER_WIDTH;
     const rail = width - LETTER_WIDTH;
     paint('⌫', 'erase', right, y, rail, KEY);
-    paint(busy ? 'Running…' : '↵ Return', busy ? null : 'run', right, y + KEY, rail, (mode === 'hex' ? 4 : 3) * KEY, true);
+    paint(busy ? 'Running…' : '↵ Return', 'run', right, y + KEY, rail, (mode === 'hex' ? 4 : 3) * KEY, true, busy);
 
     if (mode === 'hex') {
       const side = 112;
@@ -84,6 +101,7 @@ export class TerminalKeyboard extends PanelSurface {
       [...row].forEach((char, j) => {
         const x = left + j * stride;
         const id = `term:char:${char}`;
+        const pressed = this.flashes.has(id.toLowerCase());
         g.beginPath();
         g.moveTo(x, y - radius);
         g.lineTo(x + half, y - radius / 2);
@@ -92,7 +110,7 @@ export class TerminalKeyboard extends PanelSurface {
         g.lineTo(x - half, y + radius / 2);
         g.lineTo(x - half, y - radius / 2);
         g.closePath();
-        g.fillStyle = hover === id ? '#61401c' : '#231c20';
+        g.fillStyle = pressed ? '#ffe09c' : hover === id ? '#61401c' : '#231c20';
         g.fill();
         g.lineWidth = hover === id ? 3 : 2;
         g.strokeStyle = hover === id ? '#fff1aa' : '#ffbd52';
@@ -100,7 +118,7 @@ export class TerminalKeyboard extends PanelSurface {
         g.shadowBlur = 7;
         g.stroke();
         g.shadowBlur = 0;
-        this.text(char, x, y, `600 30px ${MONO}`, '#fff7ea');
+        this.text(char, x, y, `600 30px ${MONO}`, pressed ? '#291604' : '#fff7ea');
         this.regions.push({ id, x0: x - half, y0: y - radius, x1: x + half, y1: y + radius, hex: true });
       });
     });

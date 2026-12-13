@@ -57,7 +57,7 @@ export class WristOS {
   ) {
     this.screen.mesh.visible = false;
     const keys = this.keyboard.mesh;
-    const angle = -Math.PI * 0.35;
+    const angle = -Math.PI * 0.39;
     const halfDepth = keys.geometry.parameters.height / 2;
     keys.rotation.x = angle;
     keys.position.set(0, -PANEL_W / 2 - halfDepth * Math.cos(angle) - 0.004, -halfDepth * Math.sin(angle));
@@ -150,7 +150,8 @@ export class WristOS {
   // ---------------------------------------------------------------- frame
   update() {
     if (!this.visible) return;
-    if (this.dirty || ++this.frame % 8 === 0) this.refresh();
+    const flashEnded = this.keyboard.expireFlashes(performance.now());
+    if (this.dirty || flashEnded || ++this.frame % 8 === 0) this.refresh();
     this.screen.mesh.updateWorldMatrix(true, this.keyboard.mesh.visible);
   }
 
@@ -325,20 +326,32 @@ export class WristOS {
     const m = panel.mesh;
     const local = m.worldToLocal(this.tapLocal.copy(point));
     const prior = tap.last;
-    const crossingDepth = 0.02;
-    const crossed = tap.armed && tap.tracking && prior.z > crossingDepth && local.z <= crossingDepth &&
-      prior.distanceToSquared(local) < 0.15 ** 2;
-    const hit = crossed ? panel.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - crossingDepth) / (prior.z - local.z))) : null;
+    const keyboard = panel === this.keyboard;
+    const pressDepth = keyboard ? 0.006 : 0.02;
+    const releaseDepth = keyboard ? 0.016 : 0.036;
+    const motionIsContinuous = tap.tracking && prior.distanceToSquared(local) < 0.15 ** 2;
+    const descent = prior.z - local.z;
+    let hit: string | null = null;
+    if (tap.armed && motionIsContinuous && local.z <= pressDepth && descent > 0) {
+      if (prior.z > pressDepth) {
+        hit = panel.localHit(this.tapPoint.copy(prior).lerp(local, (prior.z - pressDepth) / descent));
+      }
+      // An angled tap can land just beyond a key edge within the same shallow downstroke.
+      if (!hit && keyboard && local.z >= -0.014 && descent >= 0.002) {
+        hit = panel.localHit(this.tapPoint.copy(local));
+      }
+    }
     const hover = local.z >= -0.025 && local.z <= 0.085 ? panel.localHit(local) : null;
     if (hover !== tap.hover) this.dirty = true;
     tap.hover = hover;
+    if (hit || (!motionIsContinuous && tap.tracking)) tap.armed = false;
+    if (local.z >= releaseDepth || (keyboard && !tap.tracking && local.z > pressDepth)) tap.armed = true;
+    else if (keyboard ? local.z < -0.014 : local.z <= pressDepth) tap.armed = false;
     prior.copy(local);
     tap.tracking = true;
-    if (local.z >= 0.036) tap.armed = true;
-    else if (local.z <= crossingDepth) tap.armed = false;
     if (!hit || hit === 'chrome:grab') return null;
     const normal = new THREE.Vector3(0, 0, 1).transformDirection(m.matrixWorld);
-    return { key: panel, point: m.localToWorld(this.tapPoint.clone()), normal, use: () => {
+    return { key: panel, point: m.localToWorld(this.tapPoint.clone().setZ(0)), normal, use: () => {
       this.taps[hand].activatedAt = performance.now();
       this.taps[hand].activatedRegion = hit;
       this.activateRegion(hit);
@@ -350,7 +363,10 @@ export class WristOS {
     if (h === 'chrome:grab' || !h) return;
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
-    else if (h?.startsWith('term:') && this.inTerminalTab && this.keyboard.mesh.visible) this.ctx().terminal.press(h.slice(5));
+    else if (h.startsWith('term:') && this.inTerminalTab && this.keyboard.mesh.visible) {
+      this.keyboard.flash(h, performance.now());
+      this.ctx().terminal.press(h.slice(5));
+    }
     else if (h?.startsWith('page:')) {
       const pages = Math.ceil(this.items.length / PAGE);
       const page = Math.floor(this.cursor / PAGE);

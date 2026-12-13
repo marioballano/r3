@@ -689,7 +689,8 @@ export class XRMode {
     if (this.armContact || distance > (this.S * 0.055) ** 2) return false;
     this.armContact = true;
     if (!enabled || right.objectPinched || right.selectDown) return false;
-    if (this.os.visible && this.gloves.jointWorld(right.mount, 'index-finger-tip', TIP) && this.os.nearControl(TIP)) return false;
+    const tip = this.os.visible ? this.wristFingertip(right) : null;
+    if (tip && this.os.nearControl(tip)) return false;
     this.toggleWrist();
     this.pulse(this.hands.indexOf(right), 0.25, 16);
     return true;
@@ -752,6 +753,14 @@ export class XRMode {
     audio.blip(615, 0.045, 'triangle', 0.065);
   }
 
+  private wristFingertip(hand: Hand) {
+    if (hand.source?.hand) {
+      const tip = hand.tracked.joints['index-finger-tip'];
+      return hand.tracked.visible && tip?.visible ? tip.getWorldPosition(TIP) : null;
+    }
+    return hand.source && this.gloves.jointWorld(hand.mount, 'index-finger-tip', TIP) ? TIP : null;
+  }
+
   private touchHands(dt: number, enabled: boolean) {
     const clippy = this.app.clippy();
     const radius = Math.min(1.8, this.S * 0.014);
@@ -762,7 +771,7 @@ export class XRMode {
       }
       const tracked = !!hand.source?.hand;
       const touching = enabled && (!tracked || (!hand.selectDown && !hand.objectPinched && !hand.scenePinched));
-      const tip = touching && hand.source && this.gloves.jointWorld(hand.mount, 'index-finger-tip', TIP) ? TIP : null;
+      const tip = touching && this.os.visible ? this.wristFingertip(hand) : null;
       let hit = this.os.touch(tip, i);
       if (hand.source && touching && !hit && !this.os.visible) {
         // A controller grip is already a closed hand. Use the pointing finger to poke with it.
