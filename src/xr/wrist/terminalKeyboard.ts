@@ -1,14 +1,15 @@
 import { MONO, PanelSurface } from './screen';
 
-const LETTERS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+const LETTERS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
 const SYMBOLS = ['!@#$%^&*()', '-_=+[]{}\\|', `;:'",.<>/?`, '`~'];
+const HEX = ['ABC', 'D789', 'E456F', '0123'];
 const PAD = 14;
 const KEY = 46;
 const LETTER_WIDTH = 470;
 
 export interface KeyboardState {
   shifted: boolean;
-  symbols: boolean;
+  mode: 'text' | 'symbols' | 'hex';
   busy: boolean;
 }
 
@@ -19,8 +20,8 @@ export class TerminalKeyboard extends PanelSurface {
     super(metres, 640, 308, 'wristos-terminal-keyboard');
   }
 
-  draw({ shifted, symbols, busy }: KeyboardState, hover: string | null) {
-    const key = `${shifted}:${symbols}:${busy}:${hover}`;
+  draw({ shifted, mode, busy }: KeyboardState, hover: string | null) {
+    const key = `${shifted}:${mode}:${busy}:${hover}`;
     if (key === this.drawn) return;
     this.drawn = key;
     this.glass();
@@ -39,23 +40,69 @@ export class TerminalKeyboard extends PanelSurface {
     tools.forEach(([text, id], i) => paint(text, id, PAD + i * width / tools.length, PAD, width / tools.length, 40));
 
     const y = PAD + 46;
-    const cell = LETTER_WIDTH / 10;
-    (symbols ? SYMBOLS : LETTERS).forEach((row, i) => {
-      const chars = [...(shifted ? row.toUpperCase() : row)];
-      const left = PAD + (LETTER_WIDTH - chars.length * cell) / 2;
-      chars.forEach((char, j) => paint(char, `char:${char}`, left + j * cell, y + i * KEY, cell, KEY));
-    });
     const right = PAD + LETTER_WIDTH;
     const rail = width - LETTER_WIDTH;
     paint('⌫', 'erase', right, y, rail, KEY);
-    paint(busy ? 'Running…' : '↵ Return', busy ? null : 'run', right, y + KEY, rail, 3 * KEY, true);
+    paint(busy ? 'Running…' : '↵ Return', busy ? null : 'run', right, y + KEY, rail, (mode === 'hex' ? 4 : 3) * KEY, true);
 
-    const bottom = y + 4 * KEY;
-    const modeWidth = 120;
-    paint(symbols ? 'ABC' : 'Symbols', 'symbols', PAD, bottom, modeWidth, KEY);
-    if (!symbols) paint('Shift', 'shift', PAD + modeWidth, bottom, modeWidth, KEY, shifted);
-    const space = (symbols ? 1 : 2) * modeWidth;
-    paint('Space', 'space', PAD + space, bottom, width - space, KEY);
+    if (mode === 'hex') {
+      const side = 112;
+      paint('TEXT', 'text', PAD, y, side, KEY);
+      paint('0x', 'char:0x', PAD, y + KEY, side, 2 * KEY, true);
+      paint('Space', 'space', PAD, y + 3 * KEY, side, KEY);
+      this.drawHexes((PAD + side + right) / 2, y + 6, hover);
+    } else {
+      const cell = LETTER_WIDTH / 10;
+      const rows = mode === 'symbols' ? SYMBOLS : LETTERS;
+      const rowHeight = 4 * KEY / rows.length;
+      rows.forEach((row, i) => {
+        const chars = [...(shifted ? row.toUpperCase() : row)];
+        const left = PAD + (LETTER_WIDTH - chars.length * cell) / 2;
+        chars.forEach((char, j) => paint(char, `char:${char}`, left + j * cell, y + i * rowHeight, cell, rowHeight));
+      });
+
+      const bottom = y + 4 * KEY;
+      const modeWidth = 110;
+      paint('HEX', 'hex', PAD, bottom, modeWidth, KEY, true);
+      paint(mode === 'symbols' ? 'TEXT' : 'Symbols', mode === 'symbols' ? 'text' : 'symbols', PAD + modeWidth, bottom, modeWidth, KEY);
+      if (mode === 'text') paint('Shift', 'shift', PAD + 2 * modeWidth, bottom, modeWidth, KEY, shifted);
+      const space = (mode === 'symbols' ? 2 : 3) * modeWidth;
+      paint('Space', 'space', PAD + space, bottom, width - space, KEY);
+    }
     this.upload();
+  }
+
+  private drawHexes(center: number, top: number, hover: string | null) {
+    const pitch = 33.5;
+    const radius = 31;
+    const half = Math.sqrt(3) * radius / 2;
+    const stride = Math.sqrt(3) * pitch;
+    const g = this.g;
+    HEX.forEach((row, i) => {
+      const y = top + pitch * (1 + 1.5 * i);
+      const left = center - (row.length - 1) * stride / 2;
+      [...row].forEach((char, j) => {
+        const x = left + j * stride;
+        const id = `term:char:${char}`;
+        g.beginPath();
+        g.moveTo(x, y - radius);
+        g.lineTo(x + half, y - radius / 2);
+        g.lineTo(x + half, y + radius / 2);
+        g.lineTo(x, y + radius);
+        g.lineTo(x - half, y + radius / 2);
+        g.lineTo(x - half, y - radius / 2);
+        g.closePath();
+        g.fillStyle = hover === id ? '#61401c' : '#231c20';
+        g.fill();
+        g.lineWidth = hover === id ? 3 : 2;
+        g.strokeStyle = hover === id ? '#fff1aa' : '#ffbd52';
+        g.shadowColor = '#ff9c36';
+        g.shadowBlur = 7;
+        g.stroke();
+        g.shadowBlur = 0;
+        this.text(char, x, y, `600 30px ${MONO}`, '#fff7ea');
+        this.regions.push({ id, x0: x - half, y0: y - radius, x1: x + half, y1: y + radius, hex: true });
+      });
+    });
   }
 }

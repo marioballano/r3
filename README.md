@@ -296,7 +296,8 @@ With controllers, hold the left grip and click the left stick to open or close i
   conversation and reopen earlier replies.
 
 Tap tabs, buttons, and the QWERTY keyboard with either index finger. You can also aim a laser at either panel
-and pinch or pull the trigger. **Shift** enters capital letters and **Symbols** opens punctuation.
+and pinch or pull the trigger. **Shift** enters capital letters and **Symbols** opens punctuation. **HEX**
+opens a keypad for 0–9 and A–F, with a dedicated **0x** key. **TEXT** returns to QWERTY.
 
 ### r2clippy in the headset (experimental)
 

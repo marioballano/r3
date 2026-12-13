@@ -16,7 +16,7 @@ export class WristTerminal {
   private cursor = 0;
   private scroll = 0;
   private shifted = false;
-  private symbols = false;
+  private mode: KeyboardState['mode'] = 'text';
   private busy = false;
 
   constructor(private readonly runCommand: RunCommand) {}
@@ -81,7 +81,12 @@ export class WristTerminal {
     switch (id) {
       case 'run': void this.submit(); break;
       case 'shift': this.shifted = !this.shifted; break;
-      case 'symbols': this.symbols = !this.symbols; this.shifted = false; break;
+      case 'text':
+      case 'symbols':
+      case 'hex':
+        this.mode = id;
+        this.shifted = false;
+        break;
       case 'space': this.insert(' '); break;
       case 'erase': this.draft = this.draft.slice(0, -1); break;
       case 'prev': this.recall(-1); break;
@@ -103,7 +108,7 @@ export class WristTerminal {
   }
 
   get keyboardState(): KeyboardState {
-    return { shifted: this.shifted, symbols: this.symbols, busy: this.busy };
+    return { shifted: this.shifted, mode: this.mode, busy: this.busy };
   }
 }
 

@@ -38,6 +38,7 @@ interface Region {
   y0: number;
   x1: number;
   y1: number;
+  hex?: boolean;
 }
 
 const RESOLUTION = 3;
@@ -77,7 +78,13 @@ export class PanelSurface {
   hit(uv: THREE.Vector2): string | null {
     const x = uv.x * this.width;
     const y = (1 - uv.y) * this.height;
-    return this.regions.find((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1)?.id ?? null;
+    return this.regions.find(r => {
+      if (x < r.x0 || x > r.x1 || y < r.y0 || y > r.y1) return false;
+      if (!r.hex) return true;
+      const dx = Math.abs((x - r.x0) / (r.x1 - r.x0) - 0.5);
+      const dy = Math.abs((y - r.y0) / (r.y1 - r.y0) - 0.5);
+      return dx * 0.5 + dy <= 0.5;
+    })?.id ?? null;
   }
 
   localHit(local: THREE.Vector3) {
