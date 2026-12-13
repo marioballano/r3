@@ -124,3 +124,58 @@ test('lowering hands switches to street only after a stable hold', () => {
     assert.equal(update(-0.4, -0.5), stationary);
   }
 });
+
+import { SceneGesture, panGain, travelGain } from '../src/xr/hands/sceneGesture.ts';
+
+function drag({ x = 0, span = 0.4, angle = 0, hz = 90 }) {
+  const grip = new SceneGesture();
+  const pan = new Vector3();
+  let ratio = 1, turn = 0;
+  for (let i = 0; i <= hz; i++) {
+    const t = Math.min(1, 2 * i / hz);
+    const mid = new Vector3(x * t, 0, 0);
+    const arm = new Vector3(Math.cos(angle * t), 0, Math.sin(angle * t)).multiplyScalar((0.4 + (span - 0.4) * t) / 2);
+    grip.update(mid.clone().sub(arm), mid.add(arm), 1 / hz);
+    ratio *= grip.ratio;
+    turn += grip.turn;
+    pan.add(grip.pan);
+    assert.ok(Math.abs(Math.log(grip.ratio)) <= 2.43 / hz);
+  }
+  return { pan, ratio, turn };
+}
+
+test('translation, twist and zoom do not move the other axes', () => {
+  const pan = drag({ x: 0.14 });
+  assert.ok(pan.pan.x > 0.13 && pan.pan.x < 0.14);
+  assert.equal(pan.turn, 0);
+  assert.equal(pan.ratio, 1);
+  const twist = drag({ angle: 0.4 });
+  assert.ok(twist.turn > 0.35 && twist.turn < 0.4);
+  assert.equal(twist.ratio, 1);
+  assert.equal(twist.pan.length(), 0);
+  const zoom = drag({ span: 0.6 });
+  assert.ok(zoom.ratio > 0.39 && zoom.ratio < 0.45);
+  assert.equal(zoom.turn, 0);
+  assert.equal(zoom.pan.length(), 0);
+  assert.ok(Math.abs(zoom.ratio - drag({ span: 0.6, hz: 60 }).ratio) < 0.001);
+  assert.ok(Math.abs(zoom.ratio * drag({ span: 0.4 / 1.5 }).ratio - 1) < 0.04);
+});
+
+test('pinch jitter and crossed hands do not jerk the rig', () => {
+  const small = drag({ x: 0.003, span: 0.405, angle: 0.02 });
+  assert.deepEqual([small.pan.length(), small.ratio, small.turn], [0, 1, 0]);
+  const grip = new SceneGesture();
+  for (const x of [0.2, 0.01, -0.2]) {
+    grip.update(new Vector3(-x, 0, 0), new Vector3(x, 0, 0), 1 / 90);
+    assert.deepEqual([grip.pan.length(), grip.ratio, grip.turn], [0, 1, 0]);
+  }
+});
+
+test('nearby targets move more precisely, with constant angular pan and one-to-one tabletop drag', () => {
+  assert.equal(panGain(10, 1, false, false) * 2, panGain(20, 1, false, false));
+  assert.equal(panGain(100, 25, true, false), 25);
+  assert.equal(panGain(100, 1, false, true), 4);
+  assert.ok(travelGain(1) < travelGain(5) && travelGain(5) < travelGain(15));
+  assert.equal(travelGain(15), 1);
+  assert.equal(travelGain(120), travelGain(500));
+});

@@ -9,6 +9,7 @@ import { hex } from '../types';
 import { TextPanel } from './panel';
 import { Gloves } from './hands/gloves';
 import { StreetGesture } from './hands/streetGesture';
+import { SceneGesture, panGain, travelGain } from './hands/sceneGesture';
 import { Swim } from './hands/swim';
 import { Thumbstick } from './hands/thumbstick';
 import { HandTeleport } from './hands/teleport';
@@ -45,9 +46,6 @@ const EYE_PX = 1400;
 const TARGET_HZ = 90;
 const TURN_RATE = THREE.MathUtils.degToRad(100);
 const SWIM_TURN_RATE = THREE.MathUtils.degToRad(75);
-const PINCH_YAW_GAIN = THREE.MathUtils.degToRad(55);
-const PINCH_YAW_RATE = THREE.MathUtils.degToRad(42);
-const PINCH_ZOOM_GAIN = 4;
 const THUMB_TURN = THREE.MathUtils.degToRad(26);
 const THUMB_TURN_TIME = 0.30;
 
@@ -87,15 +85,9 @@ interface Hand {
 }
 
 interface ScenePinch {
-  midpoint: THREE.Vector3;
-  span: number;
+  gesture: SceneGesture;
   pivot: THREE.Vector3;
-  eyeOffset: THREE.Vector3;
-  headPosition: THREE.Vector3;
-  right: THREE.Vector3;
-  rigYaw: number;
-  yaw: number;
-  scale: number;
+  maxDistance: number;
   maxScale: number;
 }
 
@@ -189,7 +181,6 @@ export class XRMode {
   private readonly leftPinch = new THREE.Vector3();
   private readonly rightPinch = new THREE.Vector3();
   private readonly pinchMidpoint = new THREE.Vector3();
-  private readonly pinchDrag = new THREE.Vector3();
   private readonly pinchPosition = new THREE.Vector3();
   private engine;
   private renderer;
@@ -511,6 +502,8 @@ export class XRMode {
     this.cancelThumbstick();
     const eye = this.headWorld();
     const yaw = this.headYaw();
+    this.vel.set(0, 0, 0);
+    this.swim.reset();
     this.scaleMode = s;
     this.S = s === 'life' ? 1 : s === 'giant' ? GIANT : this.tableAnchor().S;
     this.rig.scale.setScalar(this.S);
@@ -1018,22 +1011,22 @@ export class XRMode {
     }
 
     const mid = this.pinchMidpoint.copy(this.leftPinch).lerp(this.rightPinch, 0.5);
-    const span = Math.max(0.10, this.leftPinch.distanceTo(this.rightPinch));
     const grip = this.scenePinch;
     if (!grip) {
-      if (span < 0.13) return false;
+      if (this.leftPinch.distanceTo(this.rightPinch) < 0.13) return false;
       const direction = mid.clone().sub(this.headLocal);
       if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ);
       direction.normalize().applyQuaternion(this.rig.quaternion);
       const eye = this.headWorld();
       const overview = this.tableAnchor();
-      const depth = Math.max(0.8 * this.S, overview.target.clone().sub(eye).dot(direction));
-      const pivot = w.xrNavigationAnchor(new THREE.Ray(eye, direction), depth, this.S * 0.24);
+      const depth = walking ? 3 : Math.max(2 * this.S, overview.target.clone().sub(eye).dot(direction));
+      const pivot = w.xrNavigationAnchor(new THREE.Ray(eye, direction), depth, this.S * 0.35);
+      const gesture = new SceneGesture();
+      gesture.update(this.leftPinch, this.rightPinch, dt);
       this.scenePinch = {
-        midpoint: mid.clone(), span, pivot, eyeOffset: eye.sub(pivot), headPosition: this.headLocal.clone(),
-        right: new THREE.Vector3(1, 0, 0).applyAxisAngle(UP, yawOf(this.headLocalQ)),
-        rigYaw: yawOf(this.rig.quaternion), yaw: 0,
-        scale: this.S, maxScale: Math.max(this.S, overview.S * 4),
+        gesture, pivot,
+        maxDistance: Math.max(eye.distanceTo(pivot), overview.S * 4),
+        maxScale: Math.max(this.S, overview.S * 4),
       };
       this.consumeSelects();
       w.rig.stop();
@@ -1046,51 +1039,44 @@ export class XRMode {
       return true;
     }
 
-    // Pivot around the point under the grips. On a table the model scales; in VR the viewer dollies.
-    const distance = grip.eyeOffset.length();
-    const spread = Math.log(span / grip.span);
-    // Keep a small adjustment gentle while making it possible to zoom in a single gesture.
-    const zoomGain = THREE.MathUtils.lerp(1.5, PINCH_ZOOM_GAIN, THREE.MathUtils.smoothstep(Math.abs(spread), 0.025, 0.22));
-    let ratio = Math.exp(-spread * zoomGain);
-    if (!walking && this.scaleMode === 'table') {
-      this.S = THREE.MathUtils.clamp(grip.scale * ratio, 1, grip.maxScale);
-      ratio = this.S / grip.scale;
-      this.rig.scale.setScalar(this.S);
-    } else {
-      const minDistance = Math.min(distance, this.S * 0.35);
-      ratio = Math.max(minDistance / Math.max(distance, 0.001), ratio);
+    const { gesture, pivot } = grip;
+    gesture.update(this.leftPinch, this.rightPinch, dt);
+    const eye = this.headWorld();
+    const offset = this.pinchPosition.subVectors(eye, pivot);
+    const distance = offset.length();
+    const table = !walking && this.scaleMode === 'table';
+    let ratio = gesture.ratio;
+    if (table) {
+      const scale = THREE.MathUtils.clamp(this.S * ratio, 1, grip.maxScale);
+      ratio = scale / this.S;
+      this.S = scale;
+      this.rig.scale.setScalar(scale);
+    } else if (distance > 0) {
+      // Evaluate from the actual eye every frame, so pushing into a wall cannot build up movement.
+      const min = Math.min(distance, this.S * 0.45);
+      ratio = THREE.MathUtils.clamp(distance * ratio, min, Math.max(distance, grip.maxDistance)) / distance;
     }
-    const drag = this.pinchDrag.subVectors(mid, grip.midpoint);
-    const sideways = drag.dot(grip.right);
-    drag.addScaledVector(grip.right, -sideways);
-    const targetYaw = Math.sign(sideways) * Math.max(0, Math.abs(sideways) - 0.018) * PINCH_YAW_GAIN;
-    const turn = THREE.MathUtils.clamp((targetYaw - grip.yaw) * (1 - Math.exp(-dt * 8)), -PINCH_YAW_RATE * dt, PINCH_YAW_RATE * dt);
-    grip.yaw += turn;
-    const position = this.pinchPosition.copy(grip.eyeOffset).multiplyScalar(ratio);
+    this.turnRate = dt > 0 ? gesture.turn / dt : 0;
+    const yaw = this.headYaw() + gesture.turn;
+    const drag = gesture.pan.applyQuaternion(this.rig.quaternion).multiplyScalar(-panGain(distance, this.S, table, walking));
     if (walking) {
-      // Turn around the current eye in tight spaces and use the normal walk collisions for zoom.
-      if (turn) this.place(this.headWorld(), this.headYaw() + turn);
-      position.add(grip.pivot);
-      position.addScaledVector(drag.applyAxisAngle(UP, grip.rigYaw), -this.S);
-      position.addScaledVector(this.pinchDrag.copy(grip.headPosition).applyQuaternion(this.rig.quaternion), -this.S);
-      this.movePinchOnFoot(position, dt);
+      // Turn in place and use the same floor and wall constraints as the stick.
+      if (gesture.turn) this.place(eye, yaw);
+      if (!w.rig.zeroGravity) drag.y = 0;
+      pivot.add(drag);
+      this.movePinchOnFoot(offset.multiplyScalar(ratio - 1).add(drag), dt);
     } else {
-      this.rig.quaternion.setFromAxisAngle(UP, grip.rigYaw + grip.yaw);
-      position.applyAxisAngle(UP, grip.yaw).add(grip.pivot);
-      position.addScaledVector(drag.add(grip.headPosition).applyQuaternion(this.rig.quaternion), -this.S);
-      this.rig.position.copy(position);
-      if (this.scaleMode !== 'table' && w.view === 'city') {
-        const eye = this.headWorld();
-        this.rig.position.add(w.collidePoint(eye.clone()).sub(eye));
-      }
+      pivot.add(drag);
+      const position = offset.multiplyScalar(ratio).applyAxisAngle(UP, gesture.turn).add(pivot);
+      if (!table && w.view === 'city') w.collidePoint(position, eye);
+      this.place(position, yaw);
     }
     this.engine.touch();
     return true;
   }
 
-  private movePinchOnFoot(position: THREE.Vector3, dt: number) {
+  private movePinchOnFoot(motion: THREE.Vector3, dt: number) {
     const w = this.world, wr = w.rig;
-    const motion = position.sub(this.rig.position);
     if (!wr.zeroGravity) motion.y = 0;
     motion.clampLength(0, RUN * dt);
     const steps = Math.ceil(motion.length() / WALK_STEP);
@@ -1153,16 +1139,21 @@ export class XRMode {
     const want = new THREE.Vector3();
     const L = this.side('left');
     const R = this.side('right');
-    const speed = SPEED[this.scaleMode] * this.S;
+    const eye = this.headWorld();
+    const speed = SPEED[this.scaleMode] * this.S *
+      (this.scaleMode === 'life' ? travelGain(this.world.xrClearance(eye)) : 1);
     const q = this.steerQ();
     let boost = 1;
     if (L >= 0) {
       const gp = this.gamepad(L)!;
       const s = this.stick(gp);
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
-      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q).setY(0).normalize();
-      const k = (v: number) => Math.sign(v) * Math.max(0, Math.abs(v) - 0.12) ** 2 * 1.3;
-      want.addScaledVector(fwd, -k(s.y)).addScaledVector(right, k(s.x));
+      const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
+      const radius = Math.hypot(s.x, s.y);
+      if (radius > 0.12) {
+        const power = ((Math.min(1, radius) - 0.12) / 0.88) ** 2;
+        want.addScaledVector(fwd, -s.y).addScaledVector(right, s.x).setLength(power);
+      }
       if (gp.buttons[1]?.pressed) boost = 4;
     }
     const gripR = R >= 0 && !!this.gamepad(R)!.buttons[1]?.pressed;
@@ -1170,7 +1161,7 @@ export class XRMode {
       const s = this.stick(this.gamepad(R)!);
       if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3;
     }
-    want.multiplyScalar(speed * boost);
+    want.clampLength(0, 1).multiplyScalar(speed * boost);
     if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
     else want.copy(this.swimTarget(dt, speed * 0.7, false));
     if ((this.follow || this.world.transitioning) && want.lengthSq() < 1e-6) {
@@ -1184,14 +1175,9 @@ export class XRMode {
       this.world.rig.stop();
       this.follow = false;
     }
-    this.rig.position.addScaledVector(this.vel, dt);
-    if (this.scaleMode !== 'table' && this.world.view === 'city') {
-      // the drone's collision rules, applied to the eyes
-      const eye = this.headWorld();
-      const c = eye.clone();
-      this.world.collidePoint(c);
-      this.rig.position.add(c.sub(eye));
-    }
+    const destination = eye.clone().addScaledVector(this.vel, dt);
+    if (this.scaleMode !== 'table' && this.world.view === 'city') this.world.collidePoint(destination, eye);
+    this.rig.position.add(destination.sub(eye));
     this.engine.touch();
   }
 

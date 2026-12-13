@@ -1434,18 +1434,54 @@ export class World {
     return { key: this.ground, point: at, normal: new THREE.Vector3(0, 1, 0), use: () => this.xrWalkAt(at) };
   }
 
-  /** Collision for the WebXR rig (same rules as the drone). */
-  collidePoint(p: THREE.Vector3) {
-    this.collide(p);
+  /** Substep both flight and two-hand motion so a fast zoom cannot skip a whole tower. */
+  collidePoint(p: THREE.Vector3, from?: THREE.Vector3) {
+    if (from && this.city && Math.min(from.y, p.y) < this.city.maxHeight + 0.9 && from.distanceToSquared(p) > 0.6 ** 2) {
+      const steps = Math.ceil(from.distanceTo(p) / 0.6);
+      const delta = p.clone().sub(from).divideScalar(steps);
+      p.copy(from);
+      for (let i = 0; i < steps; i++) this.collide(p.add(delta));
+    } else this.collide(p);
     return p;
   }
 
-  /** Sample the city once at the start of a two-hand pinch. */
+  /** Approximate clearance without casting through every building on every frame. */
+  xrClearance(eye: THREE.Vector3) {
+    if (this.view === 'function') return Math.abs(eye.z);
+    if (this.view === 'constellation' && this.constel) {
+      const local = this.constel.group.worldToLocal(eye.clone());
+      let distance = Infinity;
+      for (const n of this.constel.nodes) distance = Math.min(distance, local.distanceTo(n.pos) - n.radius);
+      return distance;
+    }
+    if (this.view !== 'city' || !this.city) return 15;
+    let distance = Math.max(15, eye.y - this.city.maxHeight, Math.hypot(eye.x, eye.z) - this.city.radius);
+    if (distance > 15) return distance;
+    for (const tower of this.nearbyTowers(eye, 2)) {
+      const half = tower.width / 2;
+      distance = Math.min(distance, Math.hypot(Math.max(0, Math.abs(eye.x - tower.pos.x) - half),
+        Math.max(0, Math.abs(eye.z - tower.pos.z) - half), Math.max(0, eye.y - tower.height)));
+    }
+    return distance;
+  }
+
+  /** Sample only at grab time. Empty space uses the view's framing depth. */
   xrNavigationAnchor(ray: THREE.Ray, fallbackDepth: number, minDepth: number) {
+    this.raycaster.ray.copy(ray);
     if (this.view === 'city' && this.city) {
-      this.raycaster.ray.copy(ray);
       const hit = this.raycaster.intersectObject(this.city.mesh, false).find(candidate => candidate.distance >= minDepth);
       if (hit) return hit.point;
+      const floor = this.xrGroundPoint(ray);
+      if (floor && floor.distanceTo(ray.origin) >= minDepth) return floor;
+    } else if (this.view === 'function' && this.func) {
+      const hit = this.raycaster.intersectObjects(this.func.pickables(), false).find(candidate => candidate.distance >= minDepth);
+      if (hit) return hit.point;
+    } else if (this.view === 'constellation' && this.constel) {
+      const node = this.constel.nodes[this.constel.pick(this.raycaster)];
+      if (node) {
+        const depth = node.pos.clone().applyMatrix4(this.constel.group.matrixWorld).sub(ray.origin).dot(ray.direction);
+        if (depth >= minDepth) return ray.at(depth, new THREE.Vector3());
+      }
     }
     return ray.at(fallbackDepth, new THREE.Vector3());
   }
