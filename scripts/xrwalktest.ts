@@ -106,6 +106,56 @@ try {
       throw new Error('second tap missed the marked landing');
   })()`);
   console.log('Walk release, palm aim and jump to the marked landing passed');
+  // Native select can arrive after the joint that owned it has already opened.
+  await page.evaluate(`(() => {
+    const {xr, world} = __r3;
+    let clicks = 0, talks = 0;
+    world.xrSelect = () => clicks++;
+    xr.app.clippy = () => ({ isSummoned: true, talk: () => talks++ });
+    const avatar = xr.clippy;
+    avatar.root.visible = true;
+    avatar.arrival = 1;
+    avatar.root.position.set(-0.2, 1.3, -0.5);
+    for (const side of ['left', 'right']) {
+      const x = side === 'left' ? -0.2 : 0.2;
+      __xr.track(side, {
+        wrist: [x, 1.3, -0.36], 'thumb-tip': [x - 0.01, 1.3, -0.5],
+        'index-finger-phalanx-proximal': [x, 1.3, -0.44],
+        'index-finger-phalanx-distal': [x, 1.3, -0.47],
+        'index-finger-tip': [x, 1.3, -0.5], 'middle-finger-tip': [x, 1.25, -0.41]
+      });
+      __xr.select(side, ['selectstart']);
+    }
+    const tick = () => xr.before(1 / 90);
+    tick();
+    const left = xr.hands.find(h => h.source.handedness === 'left');
+    if (xr.hands[avatar.grabbedBy] !== left || xr.scenePinch) throw new Error('near grab lost to scene pinch');
+    const move = (h, name, x) => {
+      h.source.hand.get(name).pose[0] = x;
+      h.tracked.joints[name].position.x = x;
+    };
+    move(left, 'index-finger-tip', -0.12);
+    move(left, 'thumb-tip', -0.13);
+    tick();
+    if (Math.abs(avatar.root.position.x + 0.12) > 0.001) throw new Error('grab did not follow hand');
+    const release = () => {
+      for (const h of xr.hands) move(h, 'thumb-tip', 0);
+      tick();
+      for (const h of xr.hands) __xr.select(h.source.handedness, ['select', 'selectend']);
+    };
+    release();
+    if (xr.grabOwner !== null || talks || clicks) throw new Error('grab release leaked a click');
+    avatar.hide();
+    for (const h of xr.hands) {
+      move(h, 'thumb-tip', h.tracked.joints['index-finger-tip'].position.x - 0.01);
+      __xr.select(h.source.handedness, ['selectstart']);
+    }
+    tick();
+    if (!xr.scenePinch || xr.swim.active) throw new Error('two-hand pinch did not take ownership');
+    release();
+    if (xr.scenePinch || talks || clicks) throw new Error('scene release leaked a click');
+  })()`);
+  console.log('Near grab, paired pinch and late select suppression passed');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

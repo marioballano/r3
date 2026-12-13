@@ -112,8 +112,8 @@
       change.added = [replacement];
       current.dispatchEvent(change);
     },
-    select(h) {
-      for (const t of ['selectstart', 'select', 'selectend']) {
+    select(h, events = ['selectstart', 'select', 'selectend']) {
+      for (const t of events) {
         const e = new Event(t);
         e.inputSource = src(h);
         e.frame = new Frame(current);
