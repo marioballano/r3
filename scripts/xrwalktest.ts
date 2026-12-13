@@ -34,16 +34,27 @@ try {
       start.z -= door.nz * 2;
       w.rig.place(start, target.clone().setX(start.x));
       const expected = door.destination?.block.addr;
-      const input = y => __xr.stick('${side}', 0, y);
+      const input = y => {
+        if ('${side}' !== 'hand') return __xr.stick('${side}', 0, y);
+        const h = xr.hands.find(h => h.source.handedness === 'right');
+        if (y) for (let i = 0; i < 15; i++) xr.before(1 / 60);
+        for (const [name, space] of h.source.hand) {
+          space.pose[2] += y ? -0.11 : 0.11;
+          h.tracked.joints[name].position.fromArray(space.pose);
+        }
+      };
       let corridor = false;
+      let blockedCast = false;
       input(-1);
       for (let i = 0; i < 720 && w.room === room; i++) {
         xr.before(1 / 60);
         corridor ||= w.inCorridor;
+        if (w.inCorridor && xr.teleport.root.visible && !xr.teleport.valid) blockedCast = true;
         await Promise.resolve();
         if (w.rig.walkBlocked) await new Promise(resolve => setTimeout(resolve, 5));
       }
       input(0);
+      if ('${side}' === 'hand' && !blockedCast) throw new Error('expected a blocked jump arc in the corridor');
       return { expected, actual: w.room.block.addr, corridor, eye: xr.headWorld().toArray(), target: target.toArray(), inPassage: w.inPassage };
     })()`);
     console.log(label, side, result);
@@ -56,6 +67,45 @@ try {
   await walk('BACK', 'left', 0);
   await walk('FALSE', 'right', 0.7);
   await walk('BACK', 'right', 0);
+  await page.evaluate(`__xr.track('right', {
+    wrist: [0.2, 1.25, -0.3],
+    'thumb-tip': [0.18, 1.25, -0.39],
+    'index-finger-phalanx-proximal': [0.2, 1.25, -0.38],
+    'index-finger-phalanx-distal': [0.2, 1.25, -0.43],
+    'index-finger-tip': [0.2, 1.25, -0.46],
+    'middle-finger-phalanx-proximal': [0.22, 1.25, -0.38],
+    'middle-finger-tip': [0.22, 1.25, -0.46]
+  })`);
+  await page.waitForFunction('__r3.xr.thumbPad.visible');
+  assert.ok(await page.evaluate(`(() => {
+    const { xr, world } = __r3;
+    return xr.teleport.root.visible && !world.xrRay && xr.hands.every(h => !h.laser.visible && !h.dot.visible);
+  })()`), 'the curved cast replaces both selection lasers');
+  await walk('TRUE', 'hand', 0.65);
+  await walk('BACK', 'hand', 0);
+  await page.evaluate(`(() => {
+    const {xr, world} = __r3;
+    const h = xr.hands.find(h => h.source.handedness === 'right');
+    const pose = (joint, x) => {
+      h.source.hand.get(joint).pose[0] = x;
+      h.tracked.joints[joint].position.x = x;
+      for (let i = 0; i < 5; i++) xr.before(1 / 60);
+    };
+    pose('thumb-tip', 0.1);
+    if (xr.teleportAiming || xr.thumbPad.visible) throw new Error('releasing a walk cast a jump');
+    pose('thumb-tip', 0.18);
+    pose('thumb-tip', 0.1);
+    if (!xr.teleportAiming || !xr.teleport.valid || world.xrRay) throw new Error('side tap did not aim');
+    const landing = xr.teleport.landing.clone();
+    pose('index-finger-tip', 0.25);
+    if (xr.teleport.landing.distanceTo(landing) > 0.01) throw new Error('index curl changed the cast');
+    pose('thumb-tip', 0.18);
+    pose('thumb-tip', 0.1);
+    for (let i = 0; i < 30; i++) xr.before(1 / 60);
+    if (xr.teleport.root.visible || xr.headWorld().setY(landing.y).distanceTo(landing) > 0.01)
+      throw new Error('second tap missed the marked landing');
+  })()`);
+  console.log('Walk release, palm aim and jump to the marked landing passed');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

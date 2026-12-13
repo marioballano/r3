@@ -65,6 +65,9 @@
       });
       return { views, transform: xform(mat(state.yaw, state.pitch, state.x, state.y, state.z)), emulatedPosition: false };
     }
+    getJointPose(space) {
+      return space.pose ? { transform: xform(mat(0, 0, ...space.pose)), radius: 0.008 } : null;
+    }
     getPose(space) {
       // state.override[hand]: a column-major reference-space matrix for that controller (both spaces)
       const o = state.override?.[space.h];
@@ -99,6 +102,16 @@
     get session() { return current; },
     stick(h, x, y) { const a = src(h).gamepad.axes; a[2] = x; a[3] = y; },
     button(h, i, on) { const b = src(h).gamepad.buttons[i]; b.pressed = on; b.touched = on; b.value = on ? 1 : 0; },
+    track(h, joints) {
+      const source = src(h);
+      const change = new Event('inputsourceschange');
+      change.removed = [source];
+      const hand = new Map(Object.entries(joints).map(([jointName, pose]) => [jointName, { jointName, pose }]));
+      const replacement = { ...source, hand, gamepad: null, gripSpace: null };
+      sources[sources.indexOf(source)] = replacement;
+      change.added = [replacement];
+      current.dispatchEvent(change);
+    },
     select(h) {
       for (const t of ['selectstart', 'select', 'selectend']) {
         const e = new Event(t);

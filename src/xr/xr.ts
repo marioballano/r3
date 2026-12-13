@@ -171,6 +171,7 @@ export class XRMode {
   private readonly thumbstick = new Thumbstick();
   private readonly thumbPad = new ThumbPad();
   private readonly castRay = new THREE.Ray();
+  private readonly castDirection = new THREE.Vector3();
   private readonly teleport = new HandTeleport();
   private readonly headRight = new THREE.Vector3();
   private teleportAiming = false;
@@ -223,6 +224,7 @@ export class XRMode {
   /** walk mode: last frame's eye, so stick and physical head motion both go through the walk collisions */
   private lastEye: THREE.Vector3 | null = null;
   private swimLift = 0;
+  private corridorFacing = 0;
   private bar: HTMLElement | null = null;
   private clippyHover: 'body' | 'bubble' | null = null;
   private readonly leftArm = new THREE.Line3();
@@ -424,7 +426,6 @@ export class XRMode {
     this.streetGesture.reset();
     this.swim.reset();
     this.cancelThumbstick();
-    this.thumbPad.visible = false;
     this.scenePinch = null;
     this.swimLift = 0;
     for (const hand of this.hands) {
@@ -597,6 +598,7 @@ export class XRMode {
       this.hands.forEach((hand, i) => this.updateObjectGrab(hand, i));
     }
     if (this.os.visible || this.grabOwner !== null) {
+      this.corridorFacing = 0;
       this.scenePinch = null;
       for (const hand of this.hands) hand.scenePinched = hand.swimPinch = false;
       this.swim.reset();
@@ -609,7 +611,7 @@ export class XRMode {
     }
     this.rig.updateMatrixWorld(true);
     this.thumbPad.update(this.thumbstick);
-    if (right && (this.teleportAiming || this.thumbstick.contact)) this.updateTeleportPreview(right);
+    if (right && (this.teleportAiming || this.thumbstick.contact)) this.updateTeleportPreview(right, dt);
     else this.teleport.hide();
     this.os.update();
     // the virtual camera follows the head, except while a flight is driving it
@@ -899,6 +901,7 @@ export class XRMode {
 
   private cancelThumbstick() {
     this.thumbstick.reset();
+    this.thumbPad.visible = false;
     this.teleport.hide();
     this.teleportAiming = false;
     this.thumbTurn = null;
@@ -939,9 +942,12 @@ export class XRMode {
     this.teleport.hide();
   }
 
-  private updateTeleportPreview(hand: Hand) {
+  private updateTeleportPreview(hand: Hand, dt: number) {
     const w = this.world;
-    if (w.inPassage || w.rig.walkBlocked || !this.thumbstick.cast(hand.tracked, this.castRay)) return this.teleport.hide();
+    if (!this.thumbstick.cast(hand.tracked, this.castRay)) return this.teleport.hide();
+    if (!this.teleport.root.visible) this.castDirection.copy(this.castRay.direction);
+    else this.castDirection.lerp(this.castRay.direction, 1 - Math.exp(-dt * 22)).normalize();
+    this.castRay.direction.copy(this.castDirection);
     this.castRay.applyMatrix4(this.rig.matrixWorld);
     const floor = w.rig.mode === 'walk' && !w.rig.zeroGravity ? w.rig.walkFloor - EYE_HEIGHT
       : w.view === 'city' ? Math.max(0, this.rig.position.y) : this.rig.position.y;
@@ -1180,18 +1186,21 @@ export class XRMode {
   /** Follow bends with the travel input, never rotate the headset for the user. */
   private guideCorridor(motion: THREE.Vector3) {
     const speed = motion.length();
-    if (!speed) return;
+    if (speed < 1e-5) {
+      this.corridorFacing = 0;
+      return;
+    }
     const wr = this.world.rig;
     const eye = this.headWorld();
     const forward = wr.walkHeading(eye, 1)?.setY(0).normalize();
     if (!forward) return;
     const heading = new THREE.Vector3(0, 0, -1).applyAxisAngle(UP, this.headYaw());
     const longitudinal = motion.dot(heading);
-    // Forward follows the route even through a hairpin. Turning around or pulling
-    // back at the entrance still lets you retrace your steps.
-    const facing = heading.dot(forward) < -0.65 ? -1 : 1;
-    const along = Math.abs(longitudinal) > speed * 0.5 ? longitudinal * facing : motion.dot(forward);
-    const tangent = along < 0 ? wr.walkHeading(eye, -1)?.setY(0).normalize() : forward;
+    // Leave strafing alone. Keep the direction of a held stick through a bend,
+    // even if the path doubles back while the viewer keeps looking straight ahead.
+    if (Math.abs(longitudinal) < speed * 0.5) return;
+    if (!this.corridorFacing) this.corridorFacing = heading.dot(forward) < 0 ? -1 : 1;
+    const tangent = longitudinal * this.corridorFacing < 0 ? wr.walkHeading(eye, -1)?.setY(0).normalize() : forward;
     if (tangent) motion.copy(tangent).multiplyScalar(speed * Math.min(1.7, wr.corridorSpeed() ?? 1));
   }
 
@@ -1234,6 +1243,8 @@ export class XRMode {
     }
     if (pinch && !wr.zeroGravity) pinch.y = 0;
     if (!busy && w.inCorridor) this.guideCorridor(pinch ?? want);
+    else this.corridorFacing = 0;
+    if (busy) this.swim.reset();
     if (pinch) pinch.clampLength(0, RUN * dt);
     // Only a deliberate downward stroke lifts you off the floor. A horizontal stroke can still walk into a door.
     if (canLift && previousLift === 0 && want.y < Math.max(SWIM_LIFT_THRESHOLD, Math.hypot(want.x, want.z) * 0.55)) {
@@ -1536,7 +1547,7 @@ export class XRMode {
     return {
       view: w.view,
       scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
-      motion: this.scenePinch ? 'ROTATE AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
+      motion: this.scenePinch ? 'PAN, TURN AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
       walking,
       inside,
       roomMap: w.roomMap,

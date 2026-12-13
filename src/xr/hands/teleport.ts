@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { World } from '../../scene/world';
 
 const SAMPLES = 32;
+const UP = new THREE.Vector3(0, 1, 0);
 const AIM = 0x7afff4;
 const BLOCKED = 0xff8298;
 
@@ -10,8 +11,12 @@ export class HandTeleport {
   readonly root = new THREE.Group();
   readonly landing = new THREE.Vector3();
   valid = false;
-  private readonly vertices = new THREE.Float32BufferAttribute(new Float32Array(SAMPLES * 3), 3).setUsage(THREE.DynamicDrawUsage);
-  private readonly line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: AIM, toneMapped: false, transparent: true, opacity: 0.9, depthWrite: false }));
+  // One draw for the whole arc. A one-pixel WebGL line disappears easily in a headset.
+  private readonly line = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 6, 1, true),
+    new THREE.MeshBasicMaterial({ color: AIM, toneMapped: false, transparent: true, opacity: 0.9, depthWrite: false }), SAMPLES - 1);
+  private readonly segment = new THREE.Object3D();
+  private readonly previous = new THREE.Vector3();
+  private readonly tangent = new THREE.Vector3();
   private readonly marker = new THREE.Mesh(new THREE.RingGeometry(0.73, 1, 32), new THREE.MeshBasicMaterial({ color: AIM, toneMapped: false, depthWrite: false, side: THREE.DoubleSide }));
   private readonly at = new THREE.Vector3();
   private readonly eye = new THREE.Vector3();
@@ -19,7 +24,7 @@ export class HandTeleport {
   constructor() {
     this.root.name = 'xr-hand-teleport';
     this.line.frustumCulled = false;
-    this.line.geometry.setAttribute('position', this.vertices);
+    this.line.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.marker.rotation.x = -Math.PI / 2;
     this.root.add(this.line, this.marker);
     this.hide();
@@ -46,7 +51,18 @@ export class HandTeleport {
       const t = duration * i / (SAMPLES - 1);
       this.at.copy(origin).addScaledVector(direction, speed * t);
       this.at.y = Math.max(floor, origin.y + rise * t - gravity * t * t);
-      this.vertices.setXYZ(count++, this.at.x, this.at.y, this.at.z);
+      if (i) {
+        const length = this.tangent.subVectors(this.at, this.previous).length();
+        const radius = scale * (0.002 + 0.003 * i / SAMPLES);
+        this.segment.position.copy(this.previous).lerp(this.at, 0.5);
+        this.segment.quaternion.setFromUnitVectors(UP, this.tangent.normalize());
+        this.segment.scale.set(radius, length + radius * 0.3, radius);
+        this.segment.updateMatrix();
+        this.line.setMatrixAt(count++, this.segment.matrix);
+      }
+      this.previous.copy(this.at);
+      // A passage owns the floor and crossing logic. Keep the cast visible but never offer a landing.
+      if (world.inPassage || world.rig.walkBlocked) continue;
       if (world.xrTeleportBlocked(this.at, clearance)) break;
       if (i !== SAMPLES - 1 || flight !== duration) continue;
       this.landing.copy(this.at).setY(floor);
@@ -55,8 +71,8 @@ export class HandTeleport {
         !world.xrTeleportBlocked(this.landing) && !world.xrTeleportBlocked(this.eye);
     }
 
-    this.vertices.needsUpdate = true;
-    this.line.geometry.setDrawRange(0, count);
+    this.line.instanceMatrix.needsUpdate = true;
+    this.line.count = count;
     this.line.material.color.setHex(this.valid ? AIM : BLOCKED);
     this.marker.visible = this.valid;
     this.marker.position.copy(this.landing).y += 0.014 * scale;
