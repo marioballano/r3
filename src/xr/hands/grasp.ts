@@ -27,6 +27,26 @@ export function closedHand(hand: XRHandSpace, held: boolean) {
   return curled >= 2;
 }
 
+/** A curled pointing hand can look like a fist. Prefer the fingertip actually touching the thumb. */
+export function indexPinch(hand: XRHandSpace, held = false) {
+  if (!fingerPinch(hand, 'index', held)) return false;
+  const thumb = hand.joints['thumb-tip']!, index = hand.joints['index-finger-tip']!;
+  const middle = hand.joints['middle-finger-tip'];
+  return !middle?.visible || thumb.position.distanceTo(index.position) + (held ? -0.004 : 0.004)
+    < thumb.position.distanceTo(middle.position);
+}
+
+export function swimGrip(hand: XRHandSpace, held = false) {
+  if (indexPinch(hand)) return false;
+  if (fingerPinch(hand, 'middle', held)) return true;
+  if (!closedHand(hand, held)) return false;
+  // Pointing often curls all three lower fingers too.
+  const wrist = hand.joints.wrist!, tip = hand.joints['index-finger-tip'];
+  const base = hand.joints['index-finger-phalanx-proximal'];
+  return !tip?.visible || !base?.visible || tip.position.distanceToSquared(wrist.position)
+    < base.position.distanceToSquared(wrist.position) * (held ? 1.65 : 1.5) ** 2;
+}
+
 /** Wrist pose for an open hand with its three main fingers extended. */
 export function openWrist(hand: XRHandSpace, extension = 1.65) {
   const { wrist, 'index-finger-tip': index, 'middle-finger-tip': middle, 'ring-finger-tip': ring,
