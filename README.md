@@ -206,7 +206,8 @@ r3 runs in a VR headset's browser (built and tested against the Meta Quest 3 bro
 the radar when the browser supports WebXR:
 
 - **ENTER VR**: you're in the city at life size, at the desktop camera's position.
-- **MR**: passthrough. The current view becomes a miniature on a table in your room.
+- **ENTER XR (MR)** shows the scene in your room using passthrough. It opens at tabletop scale
+  unless you are on foot, where it keeps your walking position and life-size scale.
 
 Pick the binary in the 2D page first (JACK IN, then the picker), then enter VR. Open **TERM** on WristOS to
 run commands in the same radare2 session. The Inspector is available on the desktop.
@@ -292,6 +293,9 @@ release to leave it in place. Close the panel to resume swimming and scene gestu
 With controllers, hold the left grip and click the left stick to open or close it.
 
 - **VIEWS**: switch among City, Street walk, Call graph, Basic block graph, block rooms, and the room map.
+- **XR** shows the current environment. Tap **Exit VR** or **Exit XR** to return to the browser.
+  Tap **Enter XR** for passthrough or **Enter VR** for the virtual world. If the browser needs
+  another tap, use the highlighted button above the radar. Unavailable modes are dimmed.
 - **STATUS**: view, file, selection, seek, scale and street navigation.
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.

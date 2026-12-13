@@ -18,7 +18,7 @@ import { FINGERTIPS, indexPinch, openWrist, swimGrip } from './hands/grasp';
 import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
 import type { ClippyVR } from '../ui/clippy';
-import type { WristApp, WristCtx } from './wrist/tabs';
+import type { HeadsetMode as Mode, WristApp, WristCtx } from './wrist/tabs';
 import { EYE_HEIGHT, WALK_RADIUS } from '../scene/interior';
 
 /**
@@ -29,7 +29,6 @@ import { EYE_HEIGHT, WALK_RADIUS } from '../scene/interior';
  * flights and drives it the rest of the time, so the app logic needs no XR special cases.
  */
 
-type Mode = 'vr' | 'mr';
 type Scale = 'life' | 'giant' | 'table';
 const SCALES: Scale[] = ['life', 'giant', 'table'];
 /** stick speed in metres per second at each scale (multiplied by the rig scale into world units) */
@@ -232,6 +231,9 @@ export class XRMode {
   private movingThroughDoor = 0;
   private corridorFacing = 0;
   private bar: HTMLElement | null = null;
+  private readonly supportedModes = new Set<Mode>();
+  private changingSession = false;
+  private sessionMessage = '';
   private clippyHover: 'body' | 'bubble' | null = null;
   private readonly leftArm = new THREE.Line3();
   private readonly rightArm = new THREE.Line3();
@@ -358,33 +360,69 @@ export class XRMode {
     if (!vr && !ar) return;
     const bar = (this.bar = document.createElement('div'));
     bar.className = 'xrbar';
+    bar.classList.toggle('hidden', this.renderer.xr.isPresenting);
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    bar.append(status);
     const btn = (label: string, title: string, mode: Mode) => {
+      this.supportedModes.add(mode);
       const b = document.createElement('button');
+      b.dataset.mode = mode;
       b.textContent = label;
       b.title = title;
       b.onclick = () => void this.enter(mode);
       bar.append(b);
     };
     if (vr) btn('◢ ENTER VR', 'fly through the binary in your headset', 'vr');
-    if (ar) btn('◢ MR', 'passthrough: the binary on a table in your room', 'mr');
+    if (ar) btn('◢ ENTER XR (MR)', 'Show the scene in your room with passthrough', 'mr');
     document.getElementById('ui')!.append(bar);
   }
 
-  async enter(mode: Mode) {
-    if (this.renderer.xr.isPresenting) return;
-    if (this.world.roomMap) {
+  enter(mode: Mode) {
+    if (!this.renderer.xr.isPresenting) return this.changeSession(mode);
+  }
+
+  private async changeSession(mode: Mode | null) {
+    const current = this.renderer.xr.getSession();
+    if (this.changingSession || (current && mode === this.mode) || (!current && !mode)) return;
+    if (mode && this.world.roomMap) {
       this.world.ev.caption?.('CLOSE THE BUILDING MAP FOR XR', 'M or Esc to resume walking');
       return;
     }
-    const type = mode === 'mr' ? 'immersive-ar' : 'immersive-vr';
+    if (current && mode && !this.supportedModes.has(mode)) return;
+    this.changingSession = true;
+    this.sessionMessage = mode ? 'Starting headset mode…' : 'Returning to browser…';
+    const status = this.bar?.querySelector('span');
+    const buttons = this.bar?.querySelectorAll('button') ?? [];
+    if (status) status.textContent = '';
+    buttons.forEach(b => { b.disabled = true; b.classList.remove('requested'); });
+    let session: XRSession | undefined;
     try {
-      const session = await navigator.xr!.requestSession(type, { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
+      // Only one immersive session can own the headset. Some browsers require
+      // another user activation once end() has returned to the page.
+      if (current) await current.end();
+      if (!mode) return;
+      const type = mode === 'mr' ? 'immersive-ar' : 'immersive-vr';
+      session = await navigator.xr!.requestSession(type, { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
       this.mode = mode;
       await this.renderer.xr.setSession(session);
       void this.setFrameRate(session, TARGET_HZ);
     } catch (e) {
+      if (session) await session.end().catch(() => {});
+      if (this.renderer.xr.isPresenting) this.sessionMessage = 'Could not exit. Tap Exit to try again.';
+      else if (mode) {
+        const label = mode === 'mr' ? 'XR' : 'VR';
+        if (status) status.textContent = current ? `Tap Enter ${label} to continue` : `Could not start ${label}. Tap to retry.`;
+        buttons.forEach(b => b.classList.toggle('requested', b.dataset.mode === mode));
+      }
       console.warn('[r3] WebXR session failed', e);
+      return;
+    } finally {
+      this.changingSession = false;
+      buttons.forEach(b => { b.disabled = false; });
+      if (!this.renderer.xr.isPresenting) this.sessionMessage = '';
     }
+    this.sessionMessage = '';
   }
 
   /** ask for `hz` if the headset offers it, else the highest rate below it; stay on the default otherwise */
@@ -414,7 +452,7 @@ export class XRMode {
     world.setFogOn(!mr);
     if (mr) this.renderer.setClearAlpha(0);
     world.lod = { camera: this.lodCam, viewH: 1800 };
-    this.setScale(mr ? 'table' : 'life', false);
+    this.setScale(mr && world.rig.mode !== 'walk' ? 'table' : 'life', false);
     this.rig.visible = true;
     this.needsPlace = true;
     this.lastView = world.view;
@@ -425,6 +463,8 @@ export class XRMode {
 
   private onEnd() {
     const { world, engine } = this;
+    world.rig.unlock();
+    this.sessionMessage = '';
     this.rig.visible = false;
     this.tip.mesh.visible = false;
     this.clippy.hide();
@@ -1720,6 +1760,13 @@ export class XRMode {
     const live = this.app.live?.();
     return {
       view: w.view,
+      headset: {
+        active: this.renderer.xr.isPresenting ? this.mode : null,
+        supported: this.supportedModes,
+        busy: this.changingSession,
+        message: this.sessionMessage,
+        change: mode => void this.changeSession(mode),
+      },
       scale: { life: 'LIFE SIZE', giant: `GIANT ×${GIANT}`, table: 'TABLETOP' }[this.scaleMode],
       motion: this.crawl.active ? 'CRAWL ACTIVE' : this.scenePinch ? 'PAN, TURN AND ZOOM ACTIVE' : this.swim.active ? 'SWIM ACTIVE' : undefined,
       walking,

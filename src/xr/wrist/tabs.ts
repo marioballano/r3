@@ -7,6 +7,7 @@ import type { WristDevelopment } from './development';
 import { terminal, type WristTerminal } from './terminal';
 
 export type WristView = 'city' | 'street' | 'constellation' | 'core' | 'room' | 'map' | 'previous';
+export type HeadsetMode = 'vr' | 'mr';
 
 /** What WristOS can ask the app to do. */
 export interface WristApp {
@@ -29,6 +30,13 @@ export interface WristCtx {
   /** world scale label (LIFE SIZE, GIANT ×12, TABLETOP) */
   scale: string;
   motion?: string;
+  headset: {
+    active: HeadsetMode | null;
+    supported: ReadonlySet<HeadsetMode>;
+    busy: boolean;
+    message: string;
+    change(mode: HeadsetMode | null): void;
+  };
   walking: boolean;
   inside: boolean;
   roomMap: boolean;
@@ -122,6 +130,33 @@ const views: Tab = {
         tile('previous', 'Previous view'),
         { text: 'Forward', dismiss: true, disabled: !c.ready, act: () => c.app.forward() },
       ],
+    };
+  },
+};
+
+const headset: Tab = {
+  name: 'XR',
+  view(c) {
+    const h = c.headset;
+    const button = (mode: HeadsetMode, name: string): Item => {
+      const active = mode === h.active;
+      const supported = active || h.supported.has(mode);
+      return {
+        text: !supported ? `${name} unavailable` : `${active ? 'Exit' : 'Enter'} ${name}`,
+        active, disabled: h.busy || !supported || (c.roomMap && !active),
+        act: () => h.change(active ? null : mode),
+      };
+    };
+    return {
+      grid: true,
+      head: [
+        { text: h.active === 'mr' ? 'XR · PASSTHROUGH' : h.active === 'vr' ? 'VR · VIRTUAL WORLD' : 'BROWSER', style: 'title' },
+        { text: 'VR surrounds you with the scene.', style: 'body' },
+        { text: 'XR shows the scene in your real room.', style: 'body' },
+        { text: 'Exit returns to the browser.', style: 'body' },
+        { text: h.message || (c.roomMap ? 'Close the room map to switch modes.' : 'If prompted, tap Enter again in the browser.'), style: 'dim' },
+      ],
+      items: [button('vr', 'VR'), button('mr', 'XR')],
     };
   },
 };
@@ -259,4 +294,4 @@ const help: Tab = {
   },
 };
 
-export const TABS: Tab[] = [views, status, selection, nav, help, terminal, clippy];
+export const TABS: Tab[] = [views, headset, status, selection, nav, help, terminal, clippy];

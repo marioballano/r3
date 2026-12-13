@@ -454,6 +454,13 @@ body.ins-open .xrbar { right: 512px; }
   box-shadow: 0 0 14px rgba(0, 240, 255, 0.25), inset 0 0 10px rgba(0, 240, 255, 0.12); transition: all 0.2s;
 }
 .xrbar button:hover { background: var(--cyan); color: #000; text-shadow: none; }
+.xrbar button.requested { background: var(--cyan); color: #000; text-shadow: none; }
+.xrbar button:disabled { opacity: 0.6; cursor: wait; }
+.xrbar [role=status]:not(:empty) {
+  position: absolute; bottom: calc(100% + 6px); right: 0; padding: 6px 10px;
+  background: #080e20; color: #e6fcff; font: 14px var(--mono); white-space: nowrap;
+}
+.xrbar [role=status]:empty { display: none; }
 .live-notice {
   position: fixed;
   left: 50%;
