@@ -11,7 +11,7 @@ import { Gloves } from './hands/gloves';
 import { StreetGesture } from './hands/streetGesture';
 import { SceneGesture, panGain, travelGain } from './hands/sceneGesture';
 import { Swim } from './hands/swim';
-import { Thumbstick } from './hands/thumbstick';
+import { ThumbPad, Thumbstick } from './hands/thumbstick';
 import { HandTeleport } from './hands/teleport';
 import { indexPinch, openWrist, swimGrip } from './hands/grasp';
 import { WristOS } from './wrist/os';
@@ -169,6 +169,8 @@ export class XRMode {
   private readonly streetGesture = new StreetGesture();
   private readonly swim = new Swim();
   private readonly thumbstick = new Thumbstick();
+  private readonly thumbPad = new ThumbPad();
+  private readonly castRay = new THREE.Ray();
   private readonly teleport = new HandTeleport();
   private readonly headRight = new THREE.Vector3();
   private teleportAiming = false;
@@ -242,7 +244,7 @@ export class XRMode {
     rig.visible = false;
     head.layers.mask = this.engine.camera.layers.mask;
     head.add(this.comfort);
-    rig.add(head);
+    rig.add(head, this.thumbPad);
     this.tip.mesh.visible = false;
     rig.add(this.tip.mesh);
     this.clippy = new XRClippy(this.renderer);
@@ -422,6 +424,7 @@ export class XRMode {
     this.streetGesture.reset();
     this.swim.reset();
     this.cancelThumbstick();
+    this.thumbPad.visible = false;
     this.scenePinch = null;
     this.swimLift = 0;
     for (const hand of this.hands) {
@@ -581,7 +584,7 @@ export class XRMode {
     if (this.world.view !== this.lastView) {
       this.lastView = this.world.view;
       this.scenePinch = null;
-      this.cancelThumbstick();
+      if (this.world.rig.mode !== 'walk' || !this.thumbstick.contact) this.cancelThumbstick();
       if (this.scaleMode === 'table') this.placeTable();
     }
     // walk mode re-enables the orbit controls when it ends; in a headset they stay off
@@ -605,7 +608,9 @@ export class XRMode {
       this.locomotion(dt);
     }
     this.rig.updateMatrixWorld(true);
-    if (right && this.teleportAiming && !this.thumbstick.contact) this.updateTeleportPreview(right);
+    this.thumbPad.update(this.thumbstick);
+    if (right && (this.teleportAiming || this.thumbstick.contact)) this.updateTeleportPreview(right);
+    else this.teleport.hide();
     this.os.update();
     // the virtual camera follows the head, except while a flight is driving it
     const cam = this.engine.camera;
@@ -889,7 +894,7 @@ export class XRMode {
     const w = this.world;
     return !!hand.source?.hand && hand.source.handedness === 'right' && hand.tracked.visible && !hand.selectDown &&
       !this.os.visible && this.grabOwner === null && !this.scenePinch && !this.swim.active &&
-      !this.follow && !w.rig.flying && !w.rig.walkBlocked && !w.transitioning && !w.roomMap && !w.inPassage;
+      !this.follow && !w.rig.flying && !w.transitioning && !w.roomMap;
   }
 
   private cancelThumbstick() {
@@ -911,12 +916,14 @@ export class XRMode {
       this.vel.set(0, 0, 0);
       hand.objectPinched = false;
     }
+    if (this.thumbstick.move.lengthSq() || this.world.inPassage || this.world.rig.walkBlocked) this.teleportAiming = false;
     if (!gesture) return;
     if (gesture !== 'tap') {
       this.thumbTurn = { elapsed: 0, angle: gesture === 'left' ? THUMB_TURN : -THUMB_TURN };
       return;
     }
 
+    if (this.world.inPassage || this.world.rig.walkBlocked) return;
     if (!this.teleportAiming) {
       this.teleportAiming = true;
       this.vel.set(0, 0, 0);
@@ -933,12 +940,12 @@ export class XRMode {
   }
 
   private updateTeleportPreview(hand: Hand) {
-    this.aim(hand);
     const w = this.world;
-    if (!hand.aiming || !hand.tracked.joints['index-finger-tip']?.visible) return this.teleport.hide();
+    if (w.inPassage || w.rig.walkBlocked || !this.thumbstick.cast(hand.tracked, this.castRay)) return this.teleport.hide();
+    this.castRay.applyMatrix4(this.rig.matrixWorld);
     const floor = w.rig.mode === 'walk' && !w.rig.zeroGravity ? w.rig.walkFloor - EYE_HEIGHT
       : w.view === 'city' ? Math.max(0, this.rig.position.y) : this.rig.position.y;
-    this.teleport.update(hand.aim, w, floor, this.headLocal.y * this.S, this.S, this.scaleMode === 'table');
+    this.teleport.update(this.castRay, w, floor, this.headLocal.y * this.S, this.S, this.scaleMode === 'table');
   }
 
   private smoothTurn(dt: number) {
@@ -1004,7 +1011,7 @@ export class XRMode {
     const walking = w.rig.mode === 'walk';
     const left = this.sceneGrip('left', this.leftPinch);
     const right = this.sceneGrip('right', this.rightPinch);
-    if (!left || !right || (walking && (w.inPassage || w.rig.flying || this.follow)) || w.roomMap || w.transitioning || w.rig.walkBlocked ||
+    if (!left || !right || (walking && (w.rig.flying || this.follow)) || w.roomMap || w.transitioning || w.rig.walkBlocked ||
       this.grabOwner !== null || !this.app.status().ready) {
       this.scenePinch = null;
       return false;
@@ -1016,6 +1023,10 @@ export class XRMode {
       if (this.leftPinch.distanceTo(this.rightPinch) < 0.13) return false;
       const direction = mid.clone().sub(this.headLocal);
       if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ);
+      if (walking && !w.rig.zeroGravity) {
+        direction.y = 0;
+        if (direction.lengthSq() < 0.01) direction.copy(FORWARD).applyQuaternion(this.headLocalQ).setY(0);
+      }
       direction.normalize().applyQuaternion(this.rig.quaternion);
       const eye = this.headWorld();
       const overview = this.tableAnchor();
@@ -1064,7 +1075,7 @@ export class XRMode {
       if (gesture.turn) this.place(eye, yaw);
       if (!w.rig.zeroGravity) drag.y = 0;
       pivot.add(drag);
-      this.movePinchOnFoot(offset.multiplyScalar(ratio - 1).add(drag), dt);
+      this.walkLocomotion(dt, offset.multiplyScalar(ratio - 1).add(drag));
     } else {
       pivot.add(drag);
       const position = offset.multiplyScalar(ratio).applyAxisAngle(UP, gesture.turn).add(pivot);
@@ -1073,25 +1084,6 @@ export class XRMode {
     }
     this.engine.touch();
     return true;
-  }
-
-  private movePinchOnFoot(motion: THREE.Vector3, dt: number) {
-    const w = this.world, wr = w.rig;
-    if (!wr.zeroGravity) motion.y = 0;
-    motion.clampLength(0, RUN * dt);
-    const steps = Math.ceil(motion.length() / WALK_STEP);
-    if (!steps) return;
-    motion.divideScalar(steps);
-    const eye = this.headWorld(), p = eye.clone(), from = eye.clone();
-    const aboveStreet = w.view === 'city' && this.swimLift > 0;
-    for (let i = 0; i < steps && !wr.walkBlocked; i++) {
-      from.copy(p);
-      p.add(motion);
-      if (aboveStreet) w.collideStreetSwim(p, eye.y - this.swimLift);
-      else wr.walkCollision(p, from);
-    }
-    this.rig.position.add(p.sub(eye));
-    this.lastEye = null;
   }
 
   private swimTarget(dt: number, speed: number, planar: boolean) {
@@ -1161,6 +1153,10 @@ export class XRMode {
       const s = this.stick(this.gamepad(R)!);
       if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3;
     }
+    if (this.thumbBusy) {
+      want.copy(this.thumbstick.move).applyQuaternion(this.rig.quaternion);
+      boost = 1;
+    }
     want.clampLength(0, 1).multiplyScalar(speed * boost);
     if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
     else want.copy(this.swimTarget(dt, speed * 0.7, false));
@@ -1181,13 +1177,26 @@ export class XRMode {
     this.engine.touch();
   }
 
-  /**
-   * On foot (the streets, and the corridors and rooms behind the entrances): the left stick walks
-   * along the ground where the right hand points, the feet stay on the walk floor (your real height on top), and
-   * every eye movement, stick or physical, runs through the desktop's walk collisions. Those also
-   * detect the arches and doorways, so walking through an entrance enters the building.
-   */
-  private walkLocomotion(dt: number) {
+  /** Follow bends with the travel input, never rotate the headset for the user. */
+  private guideCorridor(motion: THREE.Vector3) {
+    const speed = motion.length();
+    if (!speed) return;
+    const wr = this.world.rig;
+    const eye = this.headWorld();
+    const forward = wr.walkHeading(eye, 1)?.setY(0).normalize();
+    if (!forward) return;
+    const heading = new THREE.Vector3(0, 0, -1).applyAxisAngle(UP, this.headYaw());
+    const longitudinal = motion.dot(heading);
+    // Forward follows the route even through a hairpin. Turning around or pulling
+    // back at the entrance still lets you retrace your steps.
+    const facing = heading.dot(forward) < -0.65 ? -1 : 1;
+    const along = Math.abs(longitudinal) > speed * 0.5 ? longitudinal * facing : motion.dot(forward);
+    const tangent = along < 0 ? wr.walkHeading(eye, -1)?.setY(0).normalize() : forward;
+    if (tangent) motion.copy(tangent).multiplyScalar(speed * Math.min(1.7, wr.corridorSpeed() ?? 1));
+  }
+
+  /** Stick, swim, pinch and real headset movement all cross the same door thresholds. */
+  private walkLocomotion(dt: number, pinch?: THREE.Vector3) {
     const w = this.world;
     const wr = w.rig;
     if (this.scaleMode !== 'life') this.setScale('life');
@@ -1201,31 +1210,36 @@ export class XRMode {
     const R = this.side('right');
     const sprint = L >= 0 && !!this.gamepad(L)!.buttons[1]?.pressed;
     const speed = sprint ? RUN : WALK;
-    if (!busy && L >= 0) {
-      const gp = this.gamepad(L)!;
-      const s = this.stick(gp);
-      const q = this.steerQ();
-      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
-      if (!wr.zeroGravity) fwd.setY(0);
-      if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1).applyQuaternion(this.rig.quaternion);
-      fwd.normalize();
-      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q).setY(0).normalize();
-      const k = (v: number) => Math.sign(v) * Math.min(1, Math.max(0, Math.abs(v) - 0.12) / 0.88);
-      want.addScaledVector(fwd, -k(s.y)).addScaledVector(right, k(s.x));
-      if (want.lengthSq() > 1) want.normalize();
-      want.multiplyScalar(speed);
+    if (!busy && !pinch && !this.thumbBusy) {
+      const left = L >= 0 ? this.stick(this.gamepad(L)!) : { x: 0, y: 0 };
+      const right = R >= 0 ? this.stick(this.gamepad(R)!) : { x: 0, y: 0 };
+      // The left stick strafes. The right stick alone can drive and steer on a floor.
+      const radius = Math.hypot(left.x, left.y);
+      if (radius > 0.14) {
+        want.set(left.x, 0, left.y).setLength((Math.min(1, radius) - 0.14) / 0.86);
+        if (wr.zeroGravity) want.applyQuaternion(this.headLocalQ).applyQuaternion(this.rig.quaternion);
+        else want.applyAxisAngle(UP, this.headYaw());
+        want.multiplyScalar(speed);
+      }
+      if (Math.abs(right.y) > 0.23) {
+        const amount = Math.sign(right.y) * (Math.abs(right.y) - 0.23) / 0.77;
+        if (wr.zeroGravity) want.y -= amount * WALK;
+        else if (radius <= 0.14) want.set(0, 0, amount * WALK).applyAxisAngle(UP, this.headYaw());
+      }
+      if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
+      else want.copy(this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity && !canLift));
+    } else if (this.thumbBusy) {
+      this.swim.reset();
+      if (!busy) want.copy(this.thumbstick.move).applyQuaternion(this.rig.quaternion).multiplyScalar(WALK);
     }
-    if (!busy && wr.zeroGravity && R >= 0) {
-      const s = this.stick(this.gamepad(R)!);
-      if (Math.abs(s.y) > 0.25) want.y += -Math.sign(s.y) * (Math.abs(s.y) - 0.25) * 1.3 * WALK;
-    }
-    if (want.lengthSq() > 0 || Math.abs(this.turnRate) > 0.002) this.swim.reset();
-    else want.copy(this.swimTarget(dt, WALK * 1.35, !wr.zeroGravity && !canLift));
+    if (pinch && !wr.zeroGravity) pinch.y = 0;
+    if (!busy && w.inCorridor) this.guideCorridor(pinch ?? want);
+    if (pinch) pinch.clampLength(0, RUN * dt);
     // Only a deliberate downward stroke lifts you off the floor. A horizontal stroke can still walk into a door.
     if (canLift && previousLift === 0 && want.y < Math.max(SWIM_LIFT_THRESHOLD, Math.hypot(want.x, want.z) * 0.55)) {
       want.y = this.vel.y = 0;
     }
-    if (busy) this.vel.set(0, 0, 0);
+    if (busy || pinch) this.vel.set(0, 0, 0);
     else this.vel.lerp(want, 1 - Math.exp(-dt * (want.lengthSq() ? 13 : 20)));
     const lift = previousLift + this.vel.y * dt;
     this.swimLift = canLift ? THREE.MathUtils.clamp(lift, 0, liftLimit) : 0;
@@ -1234,7 +1248,9 @@ export class XRMode {
     const aboveStreet = airborne && w.view === 'city';
     const startX = this.rig.position.x;
     const startZ = this.rig.position.z;
-    this.rig.position.addScaledVector(this.vel, dt);
+    if (!busy && !this.lastEye) this.lastEye = this.headWorld();
+    if (pinch && !busy) this.rig.position.add(pinch);
+    else this.rig.position.addScaledVector(this.vel, dt);
     // Floors carry the rig except during a camera flight. Swim lift is relative to that floor.
     if (!this.follow && !wr.zeroGravity) this.rig.position.y = wr.walkFloor - EYE_HEIGHT + this.swimLift;
     this.rig.updateMatrixWorld(true);
@@ -1250,7 +1266,7 @@ export class XRMode {
         for (let i = 0; i < steps && !wr.walkBlocked; i++) {
           from.copy(p);
           p.add(d);
-          if (aboveStreet) w.collideStreetSwim(p, eyeFloor);
+          if (aboveStreet) w.collideStreetSwim(p, from, eyeFloor);
           else wr.walkCollision(p, from);
         }
         this.rig.position.x += p.x - eye.x;
@@ -1266,7 +1282,7 @@ export class XRMode {
       }
     }
     this.lastEye = busy || wr.mode !== 'walk' ? null : this.headWorld();
-    const moved = !busy && !airborne && !wr.zeroGravity && !wr.walkBlocked && want.lengthSq() > 0;
+    const moved = !busy && !airborne && !wr.zeroGravity && !wr.walkBlocked && (pinch ?? want).lengthSq() > 0;
     wr.walkStride(moved ? Math.hypot(this.rig.position.x - startX, this.rig.position.z - startZ) : 0, dt, speed, sprint);
     if (this.vel.lengthSq() > 1e-4) this.engine.touch();
   }
@@ -1325,7 +1341,7 @@ export class XRMode {
   }
 
   private aim(hand: Hand) {
-    if (this.grabOwner !== null && this.hands[this.grabOwner] === hand) {
+    if (this.thumbBusy || (this.grabOwner !== null && this.hands[this.grabOwner] === hand)) {
       hand.aiming = false;
       return;
     }

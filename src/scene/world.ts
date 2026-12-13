@@ -601,14 +601,18 @@ export class World {
       return;
     }
     let doorway: Tower | RoomExit | null = null;
-    if (this.view === 'interior') doorway = this.room?.collide(pos) ?? null;
+    if (this.view === 'interior') doorway = this.room?.collide(pos, from) ?? null;
     if (this.view === 'city') {
       for (const tower of this.nearbyTowers(pos)) {
         const x = tower.pos.x;
         const z = tower.pos.z;
         const boundary = tower.width / 2 + WALK_RADIUS;
-        if (from.z >= z + boundary - 0.0001 && pos.z < z + boundary
-          && Math.abs(pos.x - x) < archHalfWidthAt(pos.y, STREET_ARCH.halfWidth, STREET_ARCH.height) - WALK_RADIUS) doorway = tower;
+        const advance = from.z - pos.z;
+        if (advance > 0 && from.z >= z + boundary - 0.0001 && pos.z < z + boundary + 0.75
+          && Math.abs(pos.x - x) < archHalfWidthAt(pos.y, STREET_ARCH.halfWidth, STREET_ARCH.height)) {
+          pos.x += THREE.MathUtils.clamp(x - pos.x, -advance * 0.55, advance * 0.55);
+          if (pos.z < z + boundary) doorway = tower;
+        }
         if (Math.abs(pos.x - x) >= boundary || Math.abs(pos.z - z) >= boundary) continue;
         // Resolve against the side the player came from, so diagonal movement slides along it.
         if (Math.abs(from.x - x) >= boundary - 0.0001) pos.x = x + Math.sign(from.x - x) * boundary;
@@ -1487,8 +1491,9 @@ export class World {
   }
 
   /** Airborne street swimming uses the same clearance as walking. */
-  collideStreetSwim(p: THREE.Vector3, floor: number) {
-    this.collide(p, floor, WALK_RADIUS);
+  collideStreetSwim(p: THREE.Vector3, from: THREE.Vector3, floor: number) {
+    if (p.y < STREET_ARCH.height) this.collideWalk(p, from);
+    else this.collide(p, floor, WALK_RADIUS);
   }
 
   private updateHover() {

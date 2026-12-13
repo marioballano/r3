@@ -657,11 +657,12 @@ export class BlockRoom {
       const across = exit.nx ? at.z + t * direction.z - exit.z : at.x + t * direction.x - exit.x;
       if (t < 0 || t > reach) return false;
       if (exit.radius) return Math.hypot(across, y - EYE_HEIGHT) <= exit.radius;
-      return y >= 0 && y <= 3.46 && Math.abs(across) <= exit.opening.halfWidth;
+      const { halfWidth, height, arched } = exit.opening;
+      return y >= 0 && y <= height && Math.abs(across) < (arched ? archHalfWidthAt(y, halfWidth, height) : halfWidth);
     });
   }
 
-  collide(eye: THREE.Vector3): RoomExit | undefined {
+  collide(eye: THREE.Vector3, from?: THREE.Vector3): RoomExit | undefined {
     const origin = this.group.position;
     let x = eye.x - origin.x;
     let z = eye.z - origin.z;
@@ -670,14 +671,27 @@ export class BlockRoom {
       const dx = x - e.x;
       const dz = z - e.z;
       const reach = e.slide || e.radius ? 0.97 : WALK_RADIUS;
-      if (dx * e.nx + dz * e.nz < -reach) return false;
+      const distance = -(dx * e.nx + dz * e.nz);
+      if (distance > reach + 0.75) return false;
       const across = e.nx ? dz : dx;
-      if (e.radius) return Math.hypot(across, y - e.y) < e.radius - WALK_RADIUS;
+      if (e.radius) return distance <= reach && Math.hypot(across, y - e.y) < e.radius - WALK_RADIUS;
       const { halfWidth, height } = e.opening;
       const localY = y - e.y + EYE_HEIGHT;
-      const widthAtY = e.edge ? halfWidth : archHalfWidthAt(localY, halfWidth, height);
+      const widthAtY = e.opening.arched ? archHalfWidthAt(localY, halfWidth, height) : halfWidth;
       const fits = this.zeroGravity ? Math.abs(y - e.y) < 0.98 : e.slide || localY < height;
-      return fits && Math.abs(across) < widthAtY - WALK_RADIUS;
+      if (!fits || Math.abs(across) >= widthAtY) return false;
+      // The visible ramp extends almost a metre into the room. When walking down
+      // it, guide the shoulders past the jamb instead of hitting an invisible wall.
+      if (from && !this.zeroGravity && !e.slide) {
+        const advance = (eye.x - from.x) * e.nx + (eye.z - from.z) * e.nz;
+        if (advance > 0) {
+          const correction = Math.min(Math.abs(across), advance * 0.55) * Math.sign(across);
+          if (e.nx) z -= correction;
+          else x -= correction;
+          return distance <= reach + 1e-5;
+        }
+      }
+      return distance <= reach && Math.abs(across) < widthAtY - WALK_RADIUS;
     });
     if (this.zeroGravity) {
       const point = new THREE.Vector3(x, y - EYE_HEIGHT, z);

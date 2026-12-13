@@ -6,6 +6,9 @@ type ThumbGesture = 'tap' | 'left' | 'right';
 /** Read the thumb against the side of the index finger in wrist space. */
 export class Thumbstick {
   contact = false;
+  readonly origin = new THREE.Vector3();
+  readonly move = new THREE.Vector3();
+  private walking = false;
   private held = 0;
   private swiped = false;
   private deflection = 0;
@@ -28,6 +31,20 @@ export class Thumbstick {
     return this.onSide(hand);
   }
 
+  /** Cast over the knuckles. Bending the pointing finger must not deflect the arc. */
+  cast(hand: THREE.XRHandSpace, ray: THREE.Ray) {
+    const wrist = hand.joints.wrist;
+    const middle = hand.joints['middle-finger-phalanx-proximal'];
+    const index = hand.joints['index-finger-phalanx-proximal'];
+    if (!hand.visible || !wrist?.visible || !middle?.visible || !index?.visible) return false;
+    ray.origin.copy(middle.position).lerp(index.position, 0.5);
+    ray.direction.subVectors(ray.origin, wrist.position);
+    if (ray.direction.lengthSq() < 0.035 ** 2) return false;
+    ray.direction.normalize();
+    ray.origin.addScaledVector(ray.direction, 0.05);
+    return true;
+  }
+
   private onSide(hand: THREE.XRHandSpace) {
     const joints = hand.joints;
     const thumb = joints['thumb-tip']!, tip = joints['index-finger-tip']!;
@@ -47,11 +64,14 @@ export class Thumbstick {
   }
 
   reset() {
-    this.contact = false;
+    this.contact = this.walking = false;
+    this.move.set(0, 0, 0);
     this.held = 0;
     this.swiped = false;
     this.deflection = 0;
   }
+
+  get showPad() { return this.contact && !this.swiped && this.held >= 0.18; }
 
   /** After the initial swipe, keep turning only while the thumb stays pushed to one side. */
   get turn() {
@@ -67,7 +87,7 @@ export class Thumbstick {
       return;
     }
     if (!this.onSide(hand)) {
-      const tap = this.contact && !this.swiped && this.held >= 0.025 && this.held <= 0.42 &&
+      const tap = this.contact && !this.swiped && !this.walking && this.held >= 0.025 && this.held <= 0.32 &&
         thumb.position.distanceToSquared(index.position) > 0.035 ** 2;
       this.reset();
       return tap ? 'tap' : undefined;
@@ -77,15 +97,50 @@ export class Thumbstick {
     const travel = this.travel.subVectors(thumb.position, wrist.position).applyQuaternion(this.inverseWrist);
     if (!this.contact) {
       this.contact = true;
+      this.origin.copy(wrist.position);
       this.start.copy(travel);
       this.right.copy(headRight).applyQuaternion(this.inverseWrist);
     }
     this.held += dt;
     travel.sub(this.start);
     const horizontal = this.deflection = travel.dot(this.right);
-    if (!this.swiped && Math.abs(horizontal) >= 0.013 && horizontal * horizontal > travel.lengthSq() * 0.45) {
+    // A held side contact makes the wrist a spring-centred stick. Lock the first
+    // deliberate action through release so steering cannot also cast a teleport.
+    if (this.showPad) {
+      this.move.subVectors(wrist.position, this.origin).setY(0);
+      const distance = this.move.length();
+      if (distance > 0.028) this.walking = true;
+      this.move.setLength(this.walking ? THREE.MathUtils.smoothstep(distance, 0.021, 0.11) : 0);
+    }
+    if (!this.walking && !this.swiped && Math.abs(horizontal) >= 0.013 && horizontal * horizontal > travel.lengthSq() * 0.45) {
       this.swiped = true;
+      this.move.set(0, 0, 0);
       return horizontal < 0 ? 'left' : 'right';
     }
+  }
+}
+
+/** In tracking space so the centre stays where contact started while the scene moves. */
+export class ThumbPad extends THREE.Group {
+  private readonly puck = new THREE.Mesh(new THREE.CircleGeometry(0.009, 20),
+    new THREE.MeshBasicMaterial({ color: 0xff70de, side: THREE.DoubleSide, depthTest: false, toneMapped: false, transparent: true }));
+
+  constructor() {
+    super();
+    this.name = 'xr-thumb-pad';
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.051, 0.054, 48),
+      new THREE.MeshBasicMaterial({ color: 0x7afff4, side: THREE.DoubleSide, depthTest: false, toneMapped: false, transparent: true, opacity: 0.8 }));
+    ring.rotation.x = this.puck.rotation.x = -Math.PI / 2;
+    ring.renderOrder = 1700;
+    this.puck.renderOrder = 1701;
+    this.add(ring, this.puck);
+    this.visible = false;
+  }
+
+  update(stick: Thumbstick) {
+    this.visible = stick.showPad;
+    if (!this.visible) return;
+    this.position.copy(stick.origin).y -= 0.065;
+    this.puck.position.copy(stick.move).multiplyScalar(0.045);
   }
 }

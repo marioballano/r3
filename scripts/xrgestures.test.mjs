@@ -1,9 +1,12 @@
 // Run with node --import tsx --test scripts/xrgestures.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Vector3, Quaternion } from 'three';
+import { Vector3, Quaternion, Ray } from 'three';
 import { indexPinch, swimGrip } from '../src/xr/hands/grasp.ts';
 import { Thumbstick } from '../src/xr/hands/thumbstick.ts';
+import { Swim } from '../src/xr/hands/swim.ts';
+import { StreetGesture } from '../src/xr/hands/streetGesture.ts';
+import { SceneGesture, panGain, travelGain } from '../src/xr/hands/sceneGesture.ts';
 
 const right = new Vector3(1, 0, 0);
 function handAt(x = 0, y = 0, z = 0) {
@@ -64,8 +67,6 @@ test('curling lower fingers while pointing is distinct from closing a fist', () 
   assert.equal(stick.matches(hand), false);
 });
 
-import { Swim } from '../src/xr/hands/swim.ts';
-import { StreetGesture } from '../src/xr/hands/streetGesture.ts';
 
 function stroke(hz, open, pull, otherPull = pull, headSpeed = 0) {
   const swim = new Swim(), direction = open ? new Vector3(0, 0, -1) : undefined;
@@ -125,7 +126,6 @@ test('lowering hands switches to street only after a stable hold', () => {
   }
 });
 
-import { SceneGesture, panGain, travelGain } from '../src/xr/hands/sceneGesture.ts';
 
 function drag({ x = 0, span = 0.4, angle = 0, hz = 90 }) {
   const grip = new SceneGesture();
@@ -178,4 +178,38 @@ test('nearby targets move more precisely, with constant angular pan and one-to-o
   assert.ok(travelGain(1) < travelGain(5) && travelGain(5) < travelGain(15));
   assert.equal(travelGain(15), 1);
   assert.equal(travelGain(120), travelGain(500));
+});
+
+test('thumbstick walking has a neutral centre, variable speed and no jump on release', () => {
+  const hand = handAt(), stick = new Thumbstick();
+  const move = z => {
+    for (const joint of Object.values(hand.joints)) joint.position.z += z;
+    assert.equal(stick.update(hand, right, 0.05), undefined);
+  };
+  for (let i = 0; i < 4; i++) move(0);
+  assert.ok(stick.showPad);
+  move(0.01);
+  assert.equal(stick.move.length(), 0);
+  move(-0.07);
+  assert.ok(stick.move.z < 0 && stick.move.z > -1);
+  move(-0.07);
+  assert.equal(stick.move.z, -1);
+  hand.joints['thumb-tip'].position.x -= 0.06;
+  move(0);
+  assert.equal(stick.move.length(), 0);
+  assert.ok(!stick.showPad && !stick.contact);
+});
+
+test('cast follows the palm, ignores index tip curling and rejects an untracked hand', () => {
+  const hand = handAt(), stick = new Thumbstick(), ray = new Ray();
+  assert.ok(stick.cast(hand, ray));
+  const initial = ray.clone();
+  hand.joints['index-finger-tip'].position.set(0.03, -0.07, -0.11);
+  assert.ok(stick.cast(hand, ray));
+  assert.ok(ray.equals(initial));
+  hand.joints.wrist.position.y += 0.025;
+  assert.ok(stick.cast(hand, ray));
+  assert.ok(ray.direction.y < -0.2);
+  hand.joints.wrist.visible = false;
+  assert.equal(stick.cast(hand, ray), false);
 });
