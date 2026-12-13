@@ -80,6 +80,18 @@ try {
     w.rig.place = place;
   })()`);
   console.log('Street descent and continuous entry, exit and re-entry passed');
+  await page.evaluate(`(() => {
+    const {xr, world: w} = __r3;
+    __xr.button('right', 3, true);
+    for (let i = 0; i < 10; i++) xr.before(1 / 60);
+    if (!xr.teleport.valid || w.xrRay || !xr.thumbHint.mesh.visible) throw new Error('right stick did not cast');
+    const target = xr.teleport.landing.clone();
+    __xr.button('right', 3, false);
+    for (let i = 0; i < 25; i++) xr.before(1 / 60);
+    if (xr.headWorld().setY(target.y).distanceTo(target) > 0.01 || w.view !== 'interior')
+      throw new Error('controller jump missed landing or changed views');
+  })()`);
+  console.log('Right stick press, aim and release passed');
   const walk = async (label: string, side: string, offset: number) => {
     const result = await page.evaluate<{ corridor: boolean; expected: number; actual: number; inPassage: boolean }>(`(async () => {
       const {world: w, xr} = __r3, room = w.room;

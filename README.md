@@ -232,7 +232,8 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | left stick on foot (+ grip to run) | walk or strafe relative to the direction you face |
 | right stick on foot | push forward or pull back to walk, move sideways to turn. In zero gravity, up and down control height |
 | on foot: A · B | enter the door in front or take the room exit you face · return to the previous view |
-| left stick click · right stick click | focus depth 1/2/3 · overview |
+| left stick click · right stick click in flight | focus depth 1/2/3 · overview |
+| hold right stick click on foot | aim the jump arc with the controller and release to land on the ring |
 | left grip + X / Y | previous / next WristOS tab |
 | both grips + paired strokes | swim |
 

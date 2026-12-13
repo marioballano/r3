@@ -619,7 +619,7 @@ export class XRMode {
     // walk mode re-enables the orbit controls when it ends; in a headset they stay off
     if (this.engine.controls.enabled) this.engine.controls.enabled = false;
     this.updateBlink(dt);
-    const right = this.hands.find(hand => hand.source?.handedness === 'right' && hand.source.hand);
+    const right = this.hands.find(hand => hand.source?.handedness === 'right');
     this.updateThumbstick(right, dt);
     // Resolve near grabs before global gestures. A held scene cannot pick up an object it passes through.
     if (!this.scenePinch && !this.thumbBusy) {
@@ -1001,6 +1001,17 @@ export class XRMode {
 
   private updateThumbstick(hand: Hand | undefined, dt: number) {
     if (this.blink?.landing) return;
+    const w = this.world;
+    if (hand?.source?.gamepad && !hand.source.hand && w.rig.mode === 'walk') {
+      if (!hand.ctl.visible || this.os.visible || this.follow || w.transitioning || w.rig.flying || w.rig.walkBlocked ||
+          w.roomMap || this.grabOwner !== null) return this.cancelThumbstick();
+      if (hand.source.gamepad.buttons[3]?.pressed) {
+        this.teleportAiming = true;
+        this.vel.set(0, 0, 0);
+        this.consumeSelects();
+      } else if (this.teleportAiming) this.confirmJump();
+      return;
+    }
     if (!hand || !this.canUseThumb(hand) || !this.thumbstick.available(hand.tracked)) return this.cancelThumbstick();
     const held = this.thumbstick.contact;
     this.headRight.set(1, 0, 0).applyQuaternion(this.headLocalQ).setY(0).normalize();
@@ -1024,6 +1035,10 @@ export class XRMode {
       audio.blip(740, 0.06, 'triangle', 0.07);
       return;
     }
+    this.confirmJump();
+  }
+
+  private confirmJump() {
     if (this.teleport.valid) {
       this.blink = { t: 0, turn: 0, done: false, landing: this.teleport.landing.clone(), passage: this.world.walkPassage };
       this.thumbTurn = null;
@@ -1035,13 +1050,14 @@ export class XRMode {
 
   private updateThumbHint(hand?: Hand) {
     const hint = this.thumbHint.mesh;
-    const wrist = hand?.tracked.joints.wrist;
+    const controller = hand?.source?.gamepad && !hand.source.hand;
+    const wrist = controller ? hand.ctl : hand?.tracked.joints.wrist;
     const stick = this.thumbstick;
     hint.visible = !!wrist?.visible && this.teleport.root.visible && (this.teleportAiming || stick.showPad);
     if (!hint.visible || !wrist) return;
     const lines = stick.walking ? ['#MOVE HAND TO STEER', 'Lift thumb to stop']
       : this.teleportAiming || stick.releaseJump
-        ? this.teleport.valid ? ['~AIM WITH WRIST', stick.contact ? '#Release to jump' : '#Tap side again to jump']
+        ? this.teleport.valid ? [controller ? '~AIM CONTROLLER' : '~AIM WITH WRIST', controller || stick.contact ? '#Release to jump' : '#Tap side again to jump']
           : ['@NO LANDING', 'Aim along clear floor']
         : ['~PUSH HAND TO WALK', 'Hold still to aim a jump'];
     const key = lines.join(' ');
@@ -1056,7 +1072,10 @@ export class XRMode {
 
   private updateTeleportPreview(hand: Hand, dt: number) {
     const w = this.world;
-    if (!this.thumbstick.cast(hand.tracked, this.castRay)) return this.teleport.hide();
+    if (!hand.source?.hand) {
+      this.castRay.origin.copy(hand.ctl.position);
+      this.castRay.direction.copy(FORWARD).applyQuaternion(hand.ctl.quaternion);
+    } else if (!this.thumbstick.cast(hand.tracked, this.castRay)) return this.teleport.hide();
     if (!this.teleport.root.visible) this.castDirection.copy(this.castRay.direction);
     else this.castDirection.lerp(this.castRay.direction, 1 - Math.exp(-dt * 22)).normalize();
     this.castRay.direction.copy(this.castDirection);
@@ -1084,7 +1103,7 @@ export class XRMode {
     }
     const gp = this.gamepad(this.side('right'));
     const flow = this.world.view === 'function' && gp?.buttons[1]?.pressed;
-    if (!gp || flow || this.blink || this.follow || this.world.transitioning || this.world.rig.walkBlocked) {
+    if (!gp || flow || this.teleportAiming || this.blink || this.follow || this.world.transitioning || this.world.rig.walkBlocked) {
       this.turnRate = 0;
       return;
     }

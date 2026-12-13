@@ -236,6 +236,7 @@ const help: Tab = {
           c.inside ? 'A take the exit you face' : 'walk through a lit arch to enter',
           c.inside ? 'B previous view' : 'A enter the door in front',
           c.inside ? '' : 'B previous view · R grip + A orbit',
+          'Hold R stick click · release to jump',
           'X call graph',
         ];
     return {
