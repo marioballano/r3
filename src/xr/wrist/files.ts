@@ -75,7 +75,7 @@ export class WristFiles {
     }
   }
 
-  view(): TabView {
+  view(adding: boolean): TabView {
     const p = this.picker;
     // A large directory can have thousands of entries. Reuse its rows between headset frames.
     if (this.entries !== p.entries) {
@@ -92,11 +92,11 @@ export class WristFiles {
     return {
       head: [
         { text: p.listing?.path ?? 'Select a binary', style: 'title' },
-        { text: `SELECT TARGET · ${status}`, style: 'dim' },
+        { text: `${adding ? 'ADD FILE' : 'SELECT TARGET'} · ${status}`, style: 'dim' },
         { text: '', style: 'actions', keys: [
           { text: 'Up', hit: p.listing?.parent ? 'file:up' : undefined },
           { text: 'Home', hit: 'file:home' },
-          { text: '/usr/bin', hit: 'file:bin' },
+          adding ? { text: 'Back to cities', hit: 'file:cancel' } : { text: '/usr/bin', hit: 'file:bin' },
           { text: p.bins ? 'Binaries only' : 'All files', hit: 'file:bins', active: p.bins },
           { text: this.editing === 'path' ? 'Cancel' : this.editing ? 'Done' : 'Filter / path', hit: this.editing ? 'file:done' : 'file:filter' },
         ] },
@@ -110,10 +110,28 @@ export class WristFiles {
 export const files: Tab = {
   name: 'FILES',
   view(c) {
-    if (c.files) return c.files.view();
+    if (c.files) return c.files.view(c.ready);
+    const { current, open, message, busy } = c.app.cities();
+    if (!c.ready || busy || !current) {
+      return { head: [{ text: message || 'Loading…', style: 'title' }], items: [] };
+    }
     return {
-      head: [{ text: c.ready ? c.file : 'Waiting for a binary…', style: 'title' }],
-      items: c.ready ? [{ text: 'Open another binary', act: () => c.app.pick() }] : [],
+      head: [
+        { text: current.path, style: 'title' },
+        { text: message || 'Add a file or select an open city to switch', style: 'dim' },
+      ],
+      items: [
+        { text: 'Add file', act: () => c.app.pick() },
+        { text: 'Close current file', act: () => c.app.changeCity('close') },
+        { group: 'Open cities' },
+        ...open.map(city => {
+          const active = city.fd === current.fd && city.path === current.path;
+          return {
+            text: city.path, note: active ? 'CURRENT' : `fd ${city.fd}`,
+            act: () => { if (!active) c.app.changeCity(city); },
+          };
+        }),
+      ],
     };
   },
 };

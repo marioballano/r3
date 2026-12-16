@@ -319,9 +319,11 @@ With controllers, hold the left grip and click the left stick to open or close i
 - **XR** shows the current environment. Tap **Exit VR** or **Exit XR** to return to the browser.
   Tap **Enter XR** for passthrough or **Enter VR** for the virtual world. If the browser needs
   another tap, use the highlighted button above the radar. Unavailable modes are dimmed.
-- **FILES** browses the host computer. Tap a folder to enter it or a file to open it. Use **Filter / path**
+- **FILES** manages the cities in your radare2 session. Choose **Add file** or run `:open` in **TERM**
+  to open another file alongside the current one. Tap a file under **Open cities** to switch to it.
+  **Close current file** takes you to the next city or returns to the picker when you close the last one.
+  In the picker, tap a folder to browse the host computer or a file to open it. Use **Filter / path**
   to narrow the list by name, or tap **Path** on the keyboard to enter a path and press **Open**.
-  To switch binaries, choose **Open another binary** or run `:open` in **TERM**.
 - **STATUS**: view, file, selection, seek, scale and street navigation.
 - **SELECT**: the selection's callers, callees and strings. Open one to go there.
 - **NAV**: your navigation history, newest first.
@@ -424,6 +426,7 @@ WristOS reports the conflict so you can reopen the latest source.
 
 ```sh
 npm run typecheck
+npx tsx scripts/citycheck.ts                        # open, switch and close files with local r2
 npm run test:live                                   # live editing in mocked VR/MR with real r2
 R3_LIVE_STRESS=100 npm run test:live                 # repeat swaps and check renderer resource counts
 npx tsx scripts/wstest.ts /usr/bin/grep              # needs the server running

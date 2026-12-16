@@ -25,15 +25,31 @@ try {
     return route.fulfill({ json: { path, parent: path.slice(0, path.lastIndexOf('/')) || '/', entries } });
   });
   const opened = [];
-  await page.routeWebSocket('**/ws', ws => ws.onMessage(raw => {
-    const { t, path, id } = JSON.parse(raw);
-    if (t === 'open') {
-      opened.push(path);
-      ws.send(JSON.stringify({ t: 'info', path, size: 64, hash: '', sections: [], imports: [], symbols: [], strings: [], entries: [] }));
-      ws.send(JSON.stringify({ t: 'functions', functions: [], calls: [], strRefs: [], seek: null }));
-    } else if (t === 'city-list') ws.send(JSON.stringify({ id, cities: [] }));
-    else ws.send(JSON.stringify({ id, text: '', seek: null }));
-  }));
+  const changes = [];
+  await page.routeWebSocket('**/ws', ws => {
+    let cities = [];
+    const info = ({ path, fd }) => ({ t: 'info', path, info: { core: { fd, file: path } },
+      size: 64, hash: '', sections: [], imports: [], symbols: [], strings: [], entries: [] });
+    const functions = { t: 'functions', functions: [], calls: [], strRefs: [], seek: null };
+    const send = msg => ws.send(JSON.stringify(msg));
+    ws.onMessage(raw => {
+      const { t, path, id, selection, current } = JSON.parse(raw);
+      if (t === 'open') {
+        opened.push(path);
+        cities = [{ path, fd: 3, functions: [], mapSizes: [] }];
+        send(info(cities[0]));
+        send(functions);
+      } else if (t === 'city-list') send({ id, cities });
+      else if (t === 'cities') {
+        changes.push(selection);
+        if (selection.add) cities.push({ path: selection.add, fd: 5, functions: [], mapSizes: [] });
+        if (selection === 'close') cities = cities.filter(city => city.fd !== current.fd);
+        const active = selection === 'close' ? cities[0] : cities.find(city => city.path === (selection.add ?? selection.path));
+        send({ id, cities: active ? { fd: active.fd, previousFd: current.fd, info: info(active), functions,
+          neighbors: cities.filter(city => city !== active) } : null });
+      } else send({ id, text: '', seek: null });
+    });
+  });
   await page.goto(server.resolvedUrls.local[0]);
   const bar = page.locator('.xrbar');
   const enter = name => bar.locator('button', { hasText: name }).click();
@@ -129,7 +145,32 @@ try {
   await page.waitForFunction(() => __r3.xr.os.pointedRegion === 'item:0');
   await page.evaluate(() => __xr.select('right'));
   await page.waitForFunction(() => __r3.ready && __r3.info.path === '/usr/bin/app5');
-  assert.deepEqual(opened, ['/usr/bin/tools/demo', '/usr/bin/app5']);
+  await files('Close current file');
+  assert.deepEqual(opened, ['/usr/bin/tools/demo']);
+  assert.deepEqual(changes, [{ add: '/usr/bin/app5' }]);
+  const fileAction = text => page.evaluate(text => {
+    const { os } = __r3.xr;
+    poke('item:' + os.items.findIndex(item => item.text === text));
+  }, text);
+  const currentFile = path => page.waitForFunction(path => __r3.ready && __r3.info.path === path &&
+    __r3.xr.os.items.some(item => item.text === path && item.note === 'CURRENT'), path);
+  await currentFile('/usr/bin/app5');
+  await fileAction('/usr/bin/tools/demo');
+  await currentFile('/usr/bin/tools/demo');
+  await fileAction('Add file');
+  await files('app0');
+  await page.evaluate(() => poke('file:cancel'));
+  await currentFile('/usr/bin/tools/demo');
+  await fileAction('Close current file');
+  await currentFile('/usr/bin/app5');
+  assert.equal(await page.evaluate(() => __r3.world.nearbyCities.length), 0);
+  await fileAction('Close current file');
+  await files('SELECT TARGET');
+  assert.ok(await page.evaluate(() => !__r3.sock && !__r3.ready && !__r3.world.model && __r3.world.isPlaceholder));
+  assert.deepEqual(changes.slice(1), [{ path: '/usr/bin/tools/demo', fd: 3 }, 'close', 'close']);
+  await files('app0');
+  await fileAction('app0');
+  await page.waitForFunction(() => __r3.ready && !__r3.xr.os.visible);
   await open();
   await poke(1);
   await bar.waitFor();
@@ -150,7 +191,7 @@ try {
   await page.locator('.picker input').last().fill('app9');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => __r3.ready && __r3.info.path === '/usr/bin/app9');
-  assert.deepEqual(opened, ['/usr/bin/tools/demo', '/usr/bin/app5', '/usr/bin/app9']);
+  assert.deepEqual(opened, ['/usr/bin/tools/demo', '/usr/bin/app0', '/usr/bin/app9']);
   assert.deepEqual(errors, []);
   console.log('WristOS file selection, VR and XR switching, retry, unsupported mode and both exits passed');
 } finally {

@@ -112,6 +112,19 @@ export class Hud {
     this.audioControl.setAttribute('aria-pressed', String(!muted));
   }
 
+  clearInfo() {
+    scramble(this.file, '', 0);
+    this.meta.replaceChildren();
+    this.statVals = {};
+    this.stats.replaceChildren();
+    this.entropy = null;
+    this.drawEntropy();
+    this.setSeek(null);
+    this.setCrumbs([]);
+    this.caption('');
+    this.setView('SELECT TARGET', 0);
+  }
+
   setInfo(m: InfoMsg, animate = true) {
     scramble(this.file, m.path, animate ? 700 : 0);
     const b = m.info?.bin ?? {};

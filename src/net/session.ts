@@ -10,6 +10,7 @@ type OpenFile = { fd: number; uri: string; size: number; raised: boolean };
 type OpenBinary = { iofd: number; bfid: number; name?: string; addr?: number };
 type AddressMap = { fd: number; from: number; to: number };
 type OpenCity = OpenFile & { path: string; bfid?: number; key: string; maps: AddressMap[] };
+type CityFiles = { cities: OpenCity[]; raised?: OpenCity; seek: number };
 type CitySnapshot = { info: InfoMsg; functions: FunctionsMsg; revision: number };
 
 export class CommandSession implements R2Client {
@@ -19,6 +20,7 @@ export class CommandSession implements R2Client {
   private analyzedBinaries = new Set<string>();
   private citySnapshots = new Map<string, CitySnapshot>();
   private initialCity: CitySnapshot | null = null;
+  private hadMultipleCities = false;
   private cityRevision = 0;
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private transport: CommandTransport, private target: Target, private startupCommands: string[] = []) {}
@@ -96,6 +98,7 @@ export class CommandSession implements R2Client {
         [...new Set(related.map(({ fd, from, to }) => `${fd}:${from}:${to}`))].sort()]);
       return { ...file, path, bfid: obj?.bfid, key, maps: ranges };
     });
+    if (cities.length > 1) this.hadMultipleCities = true;
     const keys = new Set(cities.map(city => city.key));
     for (const key of this.citySnapshots.keys()) if (!keys.has(key)) this.citySnapshots.delete(key);
     for (const key of this.analyzedBinaries) if (!keys.has(key)) this.analyzedBinaries.delete(key);
@@ -150,77 +153,145 @@ export class CommandSession implements R2Client {
     });
   }
 
-  refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh> {
-    return this.transaction(async () => {
-      const { cities, raised, seek: oldSeek } = await this.readCityFiles();
-      const previous = cities.find(city => city.fd === current.fd && city.path === current.path)
-        ?? cities.find(city => city.path === current.path);
-      const selected = typeof selection === 'object'
-        ? cities.find(city => city.fd === selection.fd && city.path === selection.path)
-        : previous ? cities[(cities.indexOf(previous) + selection + cities.length) % cities.length] : raised ?? cities[0];
-      if (!selected) throw new Error('That binary is no longer open');
-      const path = selected.path;
-      const switching = selected !== raised && selected.bfid !== undefined;
-      const belongsTo = (addr: number, fd: number) => cities.length === 1 || (
-        cities.some(city => city.fd === fd && city.maps.some(map => addr >= map.from && addr <= map.to)) &&
-        !cities.some(city => city.fd !== fd && city.maps.some(map => addr >= map.from && addr <= map.to))
-      );
-      const result = (info: InfoMsg, functions: FunctionsMsg, afl?: AflEntry[]): CityRefresh => ({
-        fd: selected.fd, previousFd: previous?.fd, info, functions,
-        neighbors: cities.filter(city => city !== selected).map(city => this.describeCity(city, afl
-          ? describeFunctions(afl.filter(fn => belongsTo(fn.addr, city.fd))) : undefined)),
-      });
-      const parked = raised && this.citySnapshots.get(raised.key);
-      if (parked && Number.isSafeInteger(oldSeek) && belongsTo(oldSeek, raised.fd)) parked.functions.seek = oldSeek;
-      try {
-        const cached = this.citySnapshots.get(selected.key);
-        if (cities.length > 1 && cached?.revision === this.cityRevision) {
-          const seek = !switching && Number.isSafeInteger(oldSeek) && belongsTo(oldSeek, selected.fd) ? oldSeek : cached.functions.seek;
-          const commands = [];
-          if (switching) commands.push(`op ${selected.fd}`);
-          if (seek !== null && (switching || seek !== oldSeek)) commands.push(`s ${seek}`);
-          if (commands.length) await this.transport.cmd(commands.join(';'));
-          return result(cached.info, { ...cached.functions, seek });
-        }
-        if (switching) await this.transport.cmd(`op ${selected.fd}`);
-        const original = path === this.target.path || (this.target.entropy && path === this.originalPath);
-        const target: Target = original ? { ...this.target, size: selected.size }
-          : { path, size: selected.size, hash: '' };
-        const info = await this.readInfo(target);
-        if (switching && info.info?.core?.fd !== undefined && info.info.core.fd !== selected.fd) {
-          throw new Error(`Could not select ${selected.uri}`);
-        }
+  private async closeCity(city: OpenCity) {
+    const fd = city.fd;
+    const stillOpen = async () => {
+      const files = await this.json<OpenFile[]>('oj');
+      if (!Array.isArray(files)) throw new Error('Could not verify closed file');
+      return files.some(f => f.fd === fd);
+    };
+    await this.transport.cmd(`o-${fd}`);
+    if (await stillOpen()) {
+      // r2 auto-mounts universal Mach-O slices at /bin, pinning their descriptor.
+      const mounts = await this.json<{ mountpoints: { path: string; plugin: string }[] }>('mj');
+      if (mounts?.mountpoints?.some(m => m.path === '/bin' && m.plugin === 'fatmacho')) {
+        await this.transport.cmd(`m-/bin;o-${fd}`);
+      }
+      if (await stillOpen()) throw new Error(`Could not close ${city.path}`);
+    }
+    // Some r2 versions keep a binary object after closing its I/O descriptor.
+    if (city.bfid !== undefined && (await this.json<OpenBinary[]>('obj'))?.some(b => b.iofd === fd && b.bfid === city.bfid)) {
+      await this.transport.cmd(`ob-${city.bfid}`);
+    }
+    this.citySnapshots.delete(city.key);
+    this.analyzedBinaries.delete(city.key);
+    if (city.path === this.originalPath) this.originalPath = null;
+  }
 
-        // Analysis and flags are shared by address in r2. Only attribute addresses owned by one binary.
-        let afl = await this.json<AflEntry[]>('aflj') ?? [];
-        const hasCode = info.sections.some(section => section.perm?.includes('x') && belongsTo(section.vaddr, selected.fd));
-        if (cities.length > 1 && path !== this.originalPath && hasCode && !this.analyzedBinaries.has(selected.key)) {
-          if (!afl.some(fn => belongsTo(fn.addr, selected.fd) && !/^(?:sym\.)?imp\./.test(fn.name))) {
-            const analysis = info.size <= 4 * 1024 * 1024 ? 'aaa' : 'aa';
-            await this.transport.cmd(`${analysis} @e:anal.in=bin.sections.x`, 10 * 60_000);
-            afl = await this.json<AflEntry[]>('aflj') ?? [];
+  refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh | null> {
+    return this.transaction(async () => {
+      let files = await this.readCityFiles();
+      const { raised, seek } = files;
+      const previous = files.cities.find(city => city.fd === current.fd && city.path === current.path)
+        ?? files.cities.find(city => city.path === current.path);
+      if (selection === 'close') {
+        if (!previous || (current.fd !== undefined && current.fd !== previous.fd)) throw new Error('That binary is no longer open');
+        if (files.cities.length === 1) {
+          this.close();
+          return null;
+        }
+      }
+      const parked = raised && this.citySnapshots.get(raised.key);
+      if (parked && Number.isSafeInteger(seek) && this.ownsAddress(files.cities, seek, raised.fd)) parked.functions.seek = seek;
+      let added: OpenCity | undefined;
+      try {
+        let selected: OpenCity | undefined;
+        if (typeof selection === 'object' && 'add' in selection) {
+          const path = selection.add;
+          const matches = (city: OpenCity) => city.path === path || city.uri === path;
+          selected = files.cities.find(matches);
+          if (!selected) {
+            // Pass the resolved filename as one literal argument, including spaces and punctuation.
+            const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(path)));
+            await this.transport.cmd(`o base64:${encoded}`, 120_000);
+            files = await this.readCityFiles();
+            selected = files.cities.find(matches);
+            if (!selected) throw new Error(`Could not open ${path}`);
+            added = selected;
           }
-          this.analyzedBinaries.add(selected.key);
+        } else if (typeof selection === 'object') {
+          selected = files.cities.find(city => city.fd === selection.fd && city.path === selection.path);
+        } else {
+          const step = selection === 'close' ? 1 : selection;
+          const { cities } = files;
+          selected = previous ? cities[(cities.indexOf(previous) + step + cities.length) % cities.length] : raised ?? cities[0];
         }
-        info.flags = (await this.readFlags()).filter(flag => belongsTo(flag.addr, selected.fd));
-        const functions = await this.readFunctions(info, afl.filter(fn => belongsTo(fn.addr, selected.fd)));
-        if (cities.length > 1 && (functions.seek === null || !belongsTo(functions.seek, selected.fd))) {
-          functions.seek = info.entries.find(entry => belongsTo(entry.vaddr, selected.fd))?.vaddr
-            ?? functions.functions.find(fn => !fn.imp)?.addr ?? null;
-          if (functions.seek !== null) await this.transport.cmd(`s ${functions.seek}`);
+        if (!selected) throw new Error('That binary is no longer open');
+        // Prepare the replacement first. A failed switch must leave the current file open.
+        const result = await this.loadCity(files, selected, previous);
+        if (selection === 'close' && previous) {
+          await this.closeCity(previous);
+          result.neighbors = result.neighbors.filter(city => city.fd !== previous.fd);
         }
-        this.citySnapshots.set(selected.key, { info, functions, revision: this.cityRevision });
-        return result(info, functions, afl);
+        return result;
       } catch (error) {
         const restore = raised ?? previous;
-        if (switching && restore?.bfid !== undefined) {
+        if (restore?.bfid !== undefined) {
           await this.transport.cmd(`op ${restore.fd}`).catch(() => {});
-          if (Number.isSafeInteger(oldSeek)) await this.transport.cmd(`s ${oldSeek}`).catch(() => {});
+          if (Number.isSafeInteger(seek)) await this.transport.cmd(`s ${seek}`).catch(() => {});
         }
+        if (added) await this.closeCity(added).catch(() => {});
         throw error;
       }
     });
   }
+
+  private ownsAddress(cities: OpenCity[], addr: number, fd: number) {
+    // r2 can retain functions of a closed binary after only one file remains.
+    if (!this.hadMultipleCities) return true;
+    const contains = (city: OpenCity) => city.maps.some(map => addr >= map.from && addr <= map.to);
+    return cities.some(city => city.fd === fd && contains(city)) && !cities.some(city => city.fd !== fd && contains(city));
+  }
+
+  private async loadCity({ cities, raised, seek: oldSeek }: CityFiles, selected: OpenCity, previous?: OpenCity) {
+    const path = selected.path;
+    const switching = selected !== raised && selected.bfid !== undefined;
+    const belongsTo = (addr: number, fd: number) => this.ownsAddress(cities, addr, fd);
+    const result = (info: InfoMsg, functions: FunctionsMsg, afl?: AflEntry[]): CityRefresh => ({
+      fd: selected.fd, previousFd: previous?.fd, info, functions,
+      neighbors: cities.filter(city => city !== selected).map(city => this.describeCity(city, afl
+        ? describeFunctions(afl.filter(fn => belongsTo(fn.addr, city.fd))) : undefined)),
+    });
+    const cached = this.citySnapshots.get(selected.key);
+    if (cities.length > 1 && cached?.revision === this.cityRevision) {
+      const seek = !switching && Number.isSafeInteger(oldSeek) && belongsTo(oldSeek, selected.fd) ? oldSeek : cached.functions.seek;
+      const commands = [];
+      if (switching) commands.push(`op ${selected.fd}`);
+      if (seek !== null && (switching || seek !== oldSeek)) commands.push(`s ${seek}`);
+      if (commands.length) await this.transport.cmd(commands.join(';'));
+      return result(cached.info, { ...cached.functions, seek });
+    }
+    if (switching) await this.transport.cmd(`op ${selected.fd}`);
+    const original = path === this.target.path || (this.target.entropy && path === this.originalPath);
+    const target: Target = original ? { ...this.target, size: selected.size }
+      : { path, size: selected.size, hash: '' };
+    const info = await this.readInfo(target);
+    if (switching && info.info?.core?.fd !== undefined && info.info.core.fd !== selected.fd) {
+      throw new Error(`Could not select ${selected.uri}`);
+    }
+
+    // Analysis and flags are shared by address in r2. Only attribute addresses owned by one binary.
+    let afl = await this.json<AflEntry[]>('aflj') ?? [];
+    const hasCode = info.sections.some(section => section.perm?.includes('x') && belongsTo(section.vaddr, selected.fd));
+    if (cities.length > 1 && path !== this.originalPath && hasCode && !this.analyzedBinaries.has(selected.key)) {
+      if (!afl.some(fn => belongsTo(fn.addr, selected.fd) && !/^(?:sym\.)?imp\./.test(fn.name))) {
+        const analysis = info.size <= 4 * 1024 * 1024 ? 'aaa' : 'aa';
+        await this.transport.cmd(`${analysis} @e:anal.in=bin.sections.x`, 10 * 60_000);
+        afl = await this.json<AflEntry[]>('aflj') ?? [];
+      }
+      this.analyzedBinaries.add(selected.key);
+    }
+    info.flags = (await this.readFlags()).filter(flag => belongsTo(flag.addr, selected.fd));
+    const functions = await this.readFunctions(info, afl.filter(fn => belongsTo(fn.addr, selected.fd)));
+    if (cities.length > 1 && (functions.seek === null || !belongsTo(functions.seek, selected.fd))) {
+      functions.seek = info.entries.find(entry => belongsTo(entry.vaddr, selected.fd))?.vaddr
+        ?? functions.functions.find(fn => !fn.imp)?.addr ?? null;
+      if (functions.seek !== null) await this.transport.cmd(`s ${functions.seek}`);
+    }
+    this.citySnapshots.set(selected.key, { info, functions, revision: this.cityRevision });
+    return result(info, functions, afl);
+  }
+
   query<T = unknown>(cmd: string): Promise<T | null> { return this.transaction(() => this.json<T>(cmd)); }
   fn(addr: number): Promise<FnGraph | null> {
     return this.transaction(async () => (await this.json<FnGraph[]>(`agfj @ ${Number(addr)}`))?.[0] ?? null);

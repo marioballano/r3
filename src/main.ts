@@ -25,7 +25,7 @@ import { Minimap } from './ui/minimap';
 import { RoomMapSidebar } from './ui/roommap';
 import { corners, esc, h } from './ui/dom';
 import { R2Socket, r2Status } from './net/socket';
-import type { CityIdentity, CitySelection, R2Client } from './net/client';
+import type { CityFile, CityIdentity, CitySelection, R2Client } from './net/client';
 import { nativeConfig, nativeRequest, createNativeClient } from './net/native';
 import { audio } from './audio/audio';
 import { Model } from './model';
@@ -108,8 +108,9 @@ class App {
   private walk: number[] = [];
   private predCycle = 0;
   private syncTimer = 0;
-  private cityOrder: { fd: number; path: string }[] = [];
+  private cityOrder: CityFile[] = [];
   private activeCity: CityIdentity | null = null;
+  private cityMessage = '';
   private helpEl: HTMLElement | null = null;
   private hintedTower: Tower | null = null;
   private version = '';
@@ -150,6 +151,9 @@ class App {
         else if (this.picker) this.presentPicker();
       },
       pick: () => this.pick(),
+      cancelPick: () => { if (this.ready) this.finishPicker(true); },
+      cities: () => ({ current: this.currentCity(), open: this.cityOrder, message: this.cityMessage, busy: this.busy }),
+      changeCity: target => this.manageCity(target),
       // WristOS
       openFn: (fi, site) => this.openFn(fi, site),
       goto: (addr) => this.goto(addr),
@@ -336,7 +340,7 @@ class App {
       roomChanged: room => this.roomMapSidebar.show(this.world.view === 'interior' ? room : null),
       enterCity: city => {
         if (!this.ready || this.busy || this.shell.isOpen) return false;
-        void this.exclusive(() => this.rotateCity(city));
+        void this.exclusive(() => this.rotateCity(city, true));
         return true;
       },
       walkHint: (tower, exit) => {
@@ -366,19 +370,28 @@ class App {
     if (nativeConfig()) { await nativeRequest('pick'); return; }
     this.mountHud();
     if (!this.picker) {
+      const fromHeadset = this.world.engine.presenting;
+      const hasSession = this.ready;
       const picker = new FilePicker(this.home ?? '/root', path => {
         if (this.picker !== picker) return;
-        this.picker = undefined;
-        this.closePicker?.(true);
-        this.closePicker = undefined;
-        if (this.world.engine.presenting) this.xr.closeFiles();
+        const adding = hasSession && (fromHeadset || this.world.engine.presenting);
+        if (adding && (!this.ready || this.busy)) return;
+        this.finishPicker(adding);
         audio.confirm();
-        void this.openBinary(path);
+        if (adding) this.manageCity({ add: path });
+        else void this.openBinary(path);
       });
       this.picker = picker;
       void picker.load('/usr/bin');
     }
     this.presentPicker();
+  }
+
+  private finishPicker(keepPanel: boolean) {
+    this.picker = undefined;
+    this.closePicker?.(true);
+    this.closePicker = undefined;
+    if (this.world.engine.presenting) this.xr.closeFiles(keepPanel);
   }
 
   private presentPicker() {
@@ -392,9 +405,9 @@ class App {
     }
   }
 
-  async openBinary(path: string) {
-    this.mountHud();
+  private async closeSession() {
     this.ready = false;
+    this.cityMessage = '';
     this.updateNavigation();
     this.clippy.connect(null);
     this.resetCityNavigation();
@@ -406,8 +419,14 @@ class App {
     if (this.world.rig.mode === 'drone') this.world.rig.setMode('orbit');
     if (this.world.view !== 'city') await this.world.backToCity();
     this.sock?.close();
+    this.sock = null;
     this.info = null;
     this.model = null;
+  }
+
+  async openBinary(path: string) {
+    this.mountHud();
+    await this.closeSession();
     let sock: R2Client;
     const native = nativeConfig();
     try {
@@ -538,15 +557,25 @@ class App {
     } catch { /* Tab can retry discovery. */ }
   }
 
-  private async rotateCity(selection: CitySelection) {
+  private manageCity(selection: CitySelection) {
+    if (!this.ready || this.busy) return;
+    this.cityMessage = selection === 'close' ? 'Closing file…'
+      : typeof selection === 'object' && 'add' in selection ? 'Opening file…' : 'Switching city…';
+    void this.exclusive(async () => {
+      await this.doToCity(false);
+      await this.rotateCity(selection);
+    });
+  }
+
+  private async rotateCity(selection: CitySelection, crossing = false) {
     const sock = this.sock;
     const current = this.currentCity();
     if (!sock || !current) return;
     const w = this.world;
-    const crossing = typeof selection === 'object';
     const walking = w.rig.mode === 'walk';
     const index = this.cityOrder.findIndex(city => city.fd === current.fd && city.path === current.path);
-    const preview = crossing ? selection : index >= 0 && this.cityOrder.length > 1
+    const preview = typeof selection === 'object' && 'fd' in selection ? selection
+      : typeof selection === 'number' && index >= 0 && this.cityOrder.length > 1
       ? this.cityOrder[(index + selection + this.cityOrder.length) % this.cityOrder.length] : null;
     clearTimeout(this.syncTimer);
     this.ready = false;
@@ -560,6 +589,19 @@ class App {
     try {
       const result = await sock.refreshCities(selection, current);
       if (this.sock !== sock) return;
+      this.cityMessage = '';
+      if (result === null && selection === 'close') {
+        await this.closeSession();
+        w.loadModel(null);
+        this.live?.refreshAnalysis();
+        this.hud.clearInfo();
+        this.shell.setSeek(0);
+        document.title = 'r3';
+        audio.setMood('idle');
+        await this.pick();
+        return;
+      }
+      if (!result) throw new Error('No city returned');
       const active = { fd: result.fd, path: result.info.path };
       this.activeCity = active;
       this.cityOrder = [active, ...result.neighbors.map(({ fd, path }) => ({ fd, path }))].sort((a, b) => a.fd - b.fd);
@@ -574,6 +616,7 @@ class App {
     } catch (error) {
       if (this.sock !== sock) return;
       this.ready = true;
+      this.cityMessage = (error as Error).message;
       w.highlightDistrict();
       this.hud.setView('CITY // ADDRESS SPACE', 0);
       this.hud.caption('CITY REFRESH FAILED', (error as Error).message);

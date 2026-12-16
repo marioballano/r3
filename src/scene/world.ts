@@ -958,7 +958,7 @@ export class World {
     };
   }
 
-  loadModel(model: Model, animate = true, keepWalking = false) {
+  loadModel(model: Model | null, animate = true, keepWalking = false) {
     this.stopTour();
     this.clearRoom();
     if (!keepWalking) {
@@ -968,7 +968,7 @@ export class World {
     this.doorway = null;
     this.model = model;
     this.clearXrSelection();
-    this.placeholder = false;
+    this.placeholder = !model;
     this.hovered = null;
     this.hoverKey = '';
     this.pointerDirty = true;
@@ -983,15 +983,24 @@ export class World {
       this.func.dispose();
       this.func = null;
     }
-    const entryAddr = this.info?.entries?.[0]?.vaddr ?? null;
-    const r = City.radiusFor(model.fns, 60, this.cityDesign);
-    const footprint = City.radiusFor(model.fns, 0, this.cityDesign);
-    this.setFog(r);
     for (const o of [this.halo?.group, this.strings?.labels.mesh, this.sats?.group, this.arcs?.mesh]) if (o) this.cityGroup.remove(o);
     this.halo?.dispose();
     this.strings?.dispose();
     this.sats?.dispose();
     this.arcs?.dispose();
+    if (!model) {
+      this.info = null;
+      this.halo = this.strings = this.sats = this.arcs = null;
+      this.rig.stop();
+      this.buildCity(fakeFunctions(900), null);
+      this.city!.rise();
+      this.setFog(160);
+      return;
+    }
+    const entryAddr = this.info?.entries?.[0]?.vaddr ?? null;
+    const r = City.radiusFor(model.fns, 60, this.cityDesign);
+    const footprint = City.radiusFor(model.fns, 0, this.cityDesign);
+    this.setFog(r);
     if (this.info) {
       this.halo = new EntropyHalo(this.info.entropy, this.info.sections ?? [], footprint);
       this.cityGroup.add(this.halo.group);

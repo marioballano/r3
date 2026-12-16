@@ -185,7 +185,7 @@ export class WristOS {
     const tabs = c.live ? LIVE_TABS : TABS;
     const v = (tabs[this.tab] ?? tabs[0]).view(c);
     const items = v.items.every(isItem) ? v.items : v.items.filter(isItem);
-    if (this.inFilesTab && items !== this.items) this.cursor = 0;
+    if (this.inFilesTab && c.files && items !== this.items) this.cursor = 0;
     this.items = items;
     this.cursor = Math.max(0, Math.min(this.cursor, items.length - 1));
     const page = Math.floor(this.cursor / PAGE);
@@ -485,6 +485,7 @@ export class WristOS {
     if (h === 'chrome:grab' || !h) return;
     if (h?.startsWith('tab:')) this.setTab(Number(h.slice(4)));
     else if (h?.startsWith('item:')) this.activate(Number(h.slice(5)));
+    else if (h === 'file:cancel' && this.inFilesTab) this.ctx().app.cancelPick();
     else if (h.startsWith('file:') && this.inFilesTab) this.ctx().files?.press(h.slice(5));
     else if (h.startsWith('term:') && this.keyboardVisible) {
       this.keyboard.flash(h);

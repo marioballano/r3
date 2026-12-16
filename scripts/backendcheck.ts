@@ -40,6 +40,7 @@ try {
   assert.ok(query !== null);
   await session.cmd(`f r3_refresh_fixture @ ${fn.addr}`);
   const refreshed = await session.refreshCities(1, { path: info.info?.core?.file ?? info.path, fd: info.info?.core?.fd });
+  assert.ok(refreshed);
   assert.equal(refreshed.info.path, '/bin/ls');
   assert.deepEqual(refreshed.info.entropy, info.entropy);
   assert.equal(refreshed.neighbors.length, 0);

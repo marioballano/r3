@@ -15,7 +15,8 @@ export interface R2Client {
   on: Partial<Handlers>;
   open(path: string, analysis?: Analysis): Promise<void>;
   listCities(): Promise<NearbyCity[]>;
-  refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh>;
+  /** Closing the last city ends the session and returns no replacement. */
+  refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh | null>;
   cmd(cmd: string, cols?: number): Promise<OutMsg>;
   query<T = unknown>(cmd: string): Promise<T | null>;
   inspect(addr: number): Promise<InspectMsg | null>;
@@ -26,7 +27,8 @@ export interface R2Client {
   close(): void;
 }
 export interface CityIdentity { path: string; fd?: number }
-export type CitySelection = 1 | -1 | { fd: number; path: string };
+export type CityFile = { fd: number; path: string };
+export type CitySelection = 1 | -1 | CityFile | { add: string } | 'close';
 export interface NearbyCity { fd: number; path: string; functions: Fn[]; mapSizes: number[] }
 export interface CityRefresh {
   fd: number;

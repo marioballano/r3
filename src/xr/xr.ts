@@ -814,10 +814,10 @@ export class XRMode {
     if (!this.os.visible && !this.needsPlace) this.toggleWrist();
   }
 
-  closeFiles() {
+  closeFiles(keepPanel = false) {
     this.files = undefined;
-    this.os.hide();
-    this.os.setTab(0);
+    if (!keepPanel) this.os.hide();
+    this.os.setTab(keepPanel ? this.os.tabIndex('FILES') : 0);
   }
 
   private toggleWrist() {

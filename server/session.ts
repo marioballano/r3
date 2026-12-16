@@ -5,7 +5,7 @@ import type { WebSocket } from 'ws';
 import { R2Pipe } from './r2pipe.js';
 import { resolveBinary } from './fsbrowse.js';
 import { CommandSession } from '../src/net/session.js';
-import type { Analysis } from '../src/net/client.js';
+import type { Analysis, CitySelection } from '../src/net/client.js';
 
 function hashFile(file: string, size: number): Promise<string> {
   return new Promise(resolve => {
@@ -40,11 +40,18 @@ export class Session {
     switch (msg.t) {
       case 'cmd': return this.send({ ...await r2.cmd(msg.cmd, msg.cols), id: msg.id });
       case 'city-list': return this.send({ t: 'city-list', id: msg.id, cities: await r2.listCities() });
-      case 'cities': return this.send({ t: 'cities', id: msg.id, cities: await r2.refreshCities(
-        Number.isSafeInteger(msg.selection?.fd) && typeof msg.selection.path === 'string'
-          ? { fd: msg.selection.fd, path: msg.selection.path } : msg.selection === -1 ? -1 : 1, {
-        path: typeof msg.current?.path === 'string' ? msg.current.path : '', fd: msg.current?.fd,
-        }) });
+      case 'cities': {
+        const { selection, current } = msg;
+        if (typeof current?.path !== 'string') throw new Error('Missing current city');
+        let target: CitySelection;
+        if (typeof selection?.add === 'string') target = { add: (await resolveBinary(selection.add)).path };
+        else if (Number.isSafeInteger(selection?.fd) && typeof selection.path === 'string') {
+          target = { fd: selection.fd, path: selection.path };
+        } else if (selection === 'close' || selection === -1 || selection === 1) target = selection;
+        else throw new Error('Invalid city selection');
+        const cities = await r2.refreshCities(target, current);
+        return this.send({ t: 'cities', id: msg.id, cities });
+      }
       case 'query': return this.send({ t: 'query', id: msg.id, data: await r2.query(msg.cmd) });
       case 'fn': return this.send({ t: 'fn', id: msg.id, graph: await r2.fn(msg.addr) });
       case 'block-summary': return this.send({ t: 'block-summary', id: msg.id, text: await r2.blockSummary(msg.addr) });

@@ -1,4 +1,5 @@
 import type { Model } from '../../model';
+import type { CityFile, CityIdentity } from '../../net/client';
 import type { NavEntry } from '../../nav';
 import type { ClippyVR } from '../../ui/clippy';
 import { hex } from '../../types';
@@ -13,6 +14,9 @@ export type HeadsetMode = 'vr' | 'mr';
 /** What WristOS can ask the app to do. */
 export interface WristApp {
   pick(): void;
+  cancelPick(): void;
+  cities(): { current: CityIdentity | null; open: CityFile[]; message: string; busy: boolean };
+  changeCity(target: CityFile | 'close'): void;
   /** open a function in the current view (city: select + fly; core: open its core; …), optionally at a call site */
   openFn(fi: number, site?: number): void;
   /** go to an address, wherever we are */
