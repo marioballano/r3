@@ -65,8 +65,8 @@ export class R2Socket implements R2Client {
     return cities;
   }
 
-  async refreshCities(selection: CitySelection, current: CityIdentity): Promise<CityRefresh> {
-    const { cities } = await this.req<{ cities: CityRefresh }>({ t: 'cities', selection, current }, 720_000);
+  async refreshCities(selection: CitySelection, current: CityIdentity) {
+    const { cities } = await this.req<{ cities: CityRefresh | null }>({ t: 'cities', selection, current }, 720_000);
     return cities;
   }
 
