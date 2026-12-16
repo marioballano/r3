@@ -285,6 +285,47 @@ export class WristOS {
     return true;
   }
 
+  /** A hand this close to the panel works it directly, by touch or by pinching on a control, without a ray.
+   * Withdraw farther to aim again. */
+  withinReach(point: THREE.Vector3, already: boolean) {
+    if (!this.visible || this.grabbedBy !== null) return false;
+    const margin = already ? 0.08 : 0.05;
+    const front = already ? 0.2 : 0.15;
+    const near = (panel: PanelSurface) => {
+      const p = panel.mesh.worldToLocal(this.tapLocal.copy(point));
+      const { width, height } = panel.mesh.geometry.parameters;
+      return Math.abs(p.x) <= width / 2 + margin && Math.abs(p.y) <= height / 2 + margin && p.z >= -0.08 && p.z <= front;
+    };
+    return near(this.screen) || (this.keyboardVisible && near(this.keyboard));
+  }
+
+  /** The control highlighted under this hand's fingertip, if it is touching or hovering one. */
+  touchedRegion(hand: number) {
+    const tap = this.taps[hand];
+    return tap?.screen.hover ?? tap?.keyboard.find(contact => contact.hover)?.hover ?? null;
+  }
+
+  /** The control under a pinch made on the panel, as for grabbing the title bar. */
+  regionAt(point: THREE.Vector3) {
+    if (!this.visible || this.grabbedBy !== null) return null;
+    for (const panel of this.keyboardVisible ? [this.keyboard, this.screen] : [this.screen]) {
+      const p = panel.mesh.worldToLocal(this.tapLocal.copy(point));
+      const hit = Math.abs(p.z) <= 0.065 ? panel.localHit(p) : null;
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /** Whether a ray would land on WristOS, without changing what it highlights. */
+  hits(r: THREE.Ray): boolean {
+    if (!this.visible || this.grabbedBy !== null) return false;
+    this.raycaster.ray.copy(r);
+    const hits = this.keyboardVisible
+      ? this.raycaster.intersectObjects(this.terminalSurfaces, false)
+      : this.raycaster.intersectObject(this.screen.mesh, false);
+    return !!hits[0]?.uv;
+  }
+
   /** The active hand's aim ray, intercepted by the closest WristOS surface. */
   ray(r: THREE.Ray | null): boolean {
     let hover: string | null = null;

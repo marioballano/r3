@@ -239,14 +239,31 @@ WebXR needs a secure context, so the headset has to open r3 either on `localhost
 | left grip + X / Y | previous / next WristOS tab |
 | both grips + paired strokes | swim |
 
+With controllers, each laser selects along the controller's pointing ray, as in the Quest system, and is drawn
+from the lens on the glove's index knuckle to where that ray lands. The controller aimed at something to select
+takes the bright laser and the dot when the other one is aimed at nothing. Within about 15 cm of WristOS the
+laser gives way to the glove's fingertip: tap the panel, or pull the trigger to press the control highlighted
+under the finger.
+
 With headset hand tracking enabled, put down the controllers to use your hands. Both gloves follow all five
-fingers independently. The sleeves aim toward elbows estimated from the headset and wrists. With controllers,
+fingers independently. Only the hands are drawn, without arms. With controllers,
 the index follows the trigger, the middle, ring and little fingers follow the grip, and the thumb follows the
 face buttons.
 
+Each hand's laser works like the Quest system pointer. It aims from your shoulder through a spot between the
+index knuckle and the base of the thumb, so you aim by moving your arm. As with controllers, it is drawn from
+the lens on the glove's index knuckle to where it lands. The shoulder is
+estimated from the headset and stays put when you look down, sitting or standing. Curling the finger into a pinch
+does not move the laser. As soon as the thumb and index finger start to close, the laser holds its direction, so
+the pinch selects what you pointed at before your fingers moved. It follows your hand again once you release the
+pinch, open your fingers or point somewhere else. Turn a palm toward your face to hide that hand's laser.
+Within about 15 cm of WristOS a hand drops its laser: tap the panel, or pinch your thumb and index finger
+on a control to press it. Either hand can point at WristOS from farther away; the one on the panel gets the
+bright laser and the dot.
+
 | Hand movement | Action |
 |---|---|
-| Point with an index finger, then pinch it to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
+| Point with your hand, then pinch the index finger to the thumb | Select along that hand's laser. Pinch twice quickly to open the focused detail. |
 | Hold your right thumb against the side of your index finger | Move the whole hand forward, back or sideways to travel. Return to the centre of the pad or release to stop. |
 | Hold the thumb still until the wrist says **Release to jump** | Aim the arc with your wrist and lift your thumb to jump. |
 | Tap the same spot briefly | Cast a curved jump arc. Aim with your wrist and tap again to jump to the ring. |

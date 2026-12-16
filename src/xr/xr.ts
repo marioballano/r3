@@ -17,6 +17,7 @@ import { Crawl } from './hands/crawl';
 import { WALK_DRAG_GAIN, WALK_HAND_SPEED, WALK_TURN_RATE } from './hands/stroke';
 import { ThumbPad, Thumbstick } from './hands/thumbstick';
 import { HandTeleport } from './hands/teleport';
+import { HandPointer } from './hands/pointer';
 import { FINGERTIPS, indexPinch, openWrist, swimGrip } from './hands/grasp';
 import { WristOS } from './wrist/os';
 import { XRClippy } from './clippy';
@@ -75,6 +76,10 @@ interface Hand {
   dot: THREE.Mesh;
   aim: THREE.Ray;
   aiming: boolean;
+  /** the pinch-stable pointing ray of a tracked hand, in the reference space */
+  pointer: HandPointer;
+  /** a tracked hand within reach of WristOS works it by touch and pinch, without a ray */
+  nearPanel: boolean;
   pinchUntilFrame: number;
   selectDown: boolean;
   scenePinched: boolean;
@@ -115,7 +120,7 @@ THREE.ShaderMaterial.prototype.onBeforeCompile = function (this: THREE.ShaderMat
 const UP = new THREE.Vector3(0, 1, 0);
 const FORWARD = new THREE.Vector3(0, 0, -1);
 const TIP = new THREE.Vector3();
-const KNUCKLE = new THREE.Vector3();
+const REACH = new THREE.Vector3();
 const GRAB_POINT = new THREE.Vector3();
 const ARM_TOUCH_JOINTS = ['index-finger-tip', 'middle-finger-tip', 'wrist'] as const;
 const yawOf = (q: THREE.Quaternion) => {
@@ -271,7 +276,7 @@ export class XRMode {
       const ctl = this.renderer.xr.getController(i);
       const grip = this.renderer.xr.getControllerGrip(i);
       const tracked = this.renderer.xr.getHand(i);
-      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pinchUntilFrame: 0, swimPinch: false,
+      const hand: Hand = { ctl, grip, tracked, mount: grip, source: null, laser: laserMesh(), dot: dotMesh(), aim: new THREE.Ray(), aiming: false, pointer: new HandPointer(), nearPanel: false, pinchUntilFrame: 0, swimPinch: false,
         selectDown: false, scenePinched: false, consumed: false, wristTarget: null,
         objectPinched: false, grabTrackedAt: 0, clippyTouch: 'none',
         touch: new HandTouch(this.engine.scene), pressed: [], flickArmed: true };
@@ -282,6 +287,7 @@ export class XRMode {
       ctl.addEventListener('connected', (e) => {
         const src = (e as unknown as { data: XRInputSource }).data;
         hand.source = src;
+        hand.pointer.reset();
         hand.mount = src.hand ? tracked : grip;
         hand.laser.visible = src.targetRayMode === 'tracked-pointer';
         if (src.handedness === 'left' || src.handedness === 'right') this.gloves.attach(hand.mount, src.handedness);
@@ -297,6 +303,8 @@ export class XRMode {
         hand.laser.visible = false;
         hand.dot.visible = false;
         hand.aiming = false;
+        hand.pointer.reset();
+        hand.nearPanel = false;
         hand.pinchUntilFrame = 0;
         hand.selectDown = hand.scenePinched = hand.consumed = false;
         hand.wristTarget = null;
@@ -315,6 +323,8 @@ export class XRMode {
       });
       ctl.addEventListener('selectstart', () => {
         if (!hand.source?.hand) return;
+        // Point where the hand was aiming before the fingers began to close.
+        hand.pointer.hold();
         hand.wristTarget = null;
         hand.consumed = this.gestureBusy || this.typing || this.handsAtKeyboard()
           || (this.canUseThumb(hand) && this.thumbstick.matches(hand.tracked))
@@ -323,7 +333,13 @@ export class XRMode {
         hand.selectDown = true;
         this.updateObjectGrab(hand, i);
         if (this.grabOwner !== null) return;
+        if (this.os.visible && hand.nearPanel) {
+          // Pinching on a control presses it. The title bar was already grabbed above.
+          hand.wristTarget = this.pinchRegion(hand);
+          return;
+        }
         if (this.os.visible) {
+          this.aim(hand);
           hand.wristTarget = this.pointWrist(hand);
           const wrist = hand.tracked.joints.wrist;
           if (hand.wristTarget === 'chrome:grab' && hand.tracked.visible && wrist?.visible &&
@@ -331,13 +347,14 @@ export class XRMode {
           else if (hand.wristTarget && hand.aiming) hand.pinchUntilFrame = Infinity;
           return;
         }
-        // Keep the last pointing ray as the index curls in to meet the thumb.
-        if (!hand.aiming) this.aim(hand);
+        // Keep this ray until the pinch ends.
+        this.aim(hand);
         if (hand.aiming) hand.pinchUntilFrame = Infinity;
       });
       ctl.addEventListener('select', () => this.onSelect(i));
       ctl.addEventListener('selectend', () => {
         hand.selectDown = false;
+        hand.pointer.release();
         if (hand.pinchUntilFrame) hand.pinchUntilFrame = this.frame;
       });
       this.hands.push(hand);
@@ -751,6 +768,8 @@ export class XRMode {
   private poseHands(dt: number) {
     this.hands.forEach((h, i) => {
       if (!h.source) return;
+      const side = h.source.handedness;
+      if (h.source.hand && side !== 'none') h.pointer.update(dt, h.tracked, side, this.headLocal, this.headLocalQ);
       const hover = i === this.active && (!!this.world.hovered || this.os.hovering || this.clippy.hovering);
       if (h.source.hand) this.gloves.track(dt, h.tracked, hover);
       else this.gloves.update(dt, h.mount, h.source.gamepad, hover);
@@ -1611,8 +1630,63 @@ export class XRMode {
       this.routePointer(undefined);
       return;
     }
+    this.updateReach();
     this.hands.forEach(h => this.aim(h));
+    this.pointAtWrist();
+    this.pointAtScene();
     this.routePointer(this.hands[this.active]);
+  }
+
+  /** Hands and controllers near the panel use it directly. Check the fingertip, and a hand's pointer base. */
+  private updateReach() {
+    for (const hand of this.hands) {
+      const tracked = !!hand.source?.hand;
+      if (!this.os.visible || !hand.source || (tracked ? !hand.tracked.visible : !hand.mount.visible)) {
+        hand.nearPanel = false;
+        continue;
+      }
+      const tip = this.wristFingertip(hand);
+      let near = !!tip && this.os.withinReach(tip, hand.nearPanel);
+      if (!near && tracked && hand.pointer.valid) {
+        REACH.copy(hand.pointer.origin).applyMatrix4(this.rig.matrixWorld);
+        near = this.os.withinReach(REACH, hand.nearPanel);
+      }
+      hand.nearPanel = near;
+    }
+  }
+
+  /** The control under a controller glove's index fingertip: the one its touch highlights. */
+  private fingerRegion(hand: Hand, i: number) {
+    const tip = this.wristFingertip(hand);
+    return this.os.touchedRegion(i) ?? (tip ? this.os.regionAt(tip) : null);
+  }
+
+  private pinchRegion(hand: Hand) {
+    const thumb = hand.tracked.joints['thumb-tip'], index = hand.tracked.joints['index-finger-tip'];
+    if (!thumb?.visible || !index?.visible) return null;
+    thumb.getWorldPosition(REACH);
+    return this.os.regionAt(index.getWorldPosition(TIP).lerp(REACH, 0.5));
+  }
+
+  /**
+   * With controllers, the one aimed at a door or at something to select takes the pointer when the
+   * active one is aimed at nothing. If both are on something, the active one keeps it.
+   */
+  private pointAtScene() {
+    if (this.os.visible || this.gestureBusy || this.follow || this.world.transitioning) return;
+    const current = this.hands[this.active];
+    if (current?.aiming && (this.world.hovered || this.clippyHover || this.world.xrDoor(current.aim))) return;
+    const other = this.hands.findIndex(h => h !== current && h.source && !h.source.hand && h.aiming && this.world.xrAims(h.aim));
+    if (other >= 0) this.active = other;
+  }
+
+  /** Either hand can work WristOS: the one pointing at the panel takes the pointer and its dot. */
+  private pointAtWrist() {
+    if (!this.os.visible || this.gestureBusy) return;
+    const current = this.hands[this.active];
+    if (current?.selectDown || (current?.aiming && this.os.hits(current.aim))) return;
+    const other = this.hands.findIndex(h => h !== current && h.aiming && !h.selectDown && this.os.hits(h.aim));
+    if (other >= 0) this.active = other;
   }
 
   private aim(hand: Hand) {
@@ -1625,24 +1699,26 @@ export class XRMode {
     hand.aiming = false;
     if (!hand.source || hand.source.targetRayMode === 'gaze') return;
     const ray = hand.aim;
-    if (hand.source.hand && hand.tracked.visible) {
-      const tip = hand.tracked.joints['index-finger-tip'];
-      const base = hand.tracked.joints['index-finger-phalanx-proximal'];
-      if (tip?.visible && base?.visible) {
-        tip.getWorldPosition(ray.origin);
-        base.getWorldPosition(KNUCKLE);
-        ray.direction.subVectors(ray.origin, KNUCKLE);
-        if (ray.direction.lengthSq() > 1e-8) {
-          ray.direction.normalize();
-          hand.aiming = true;
-          return;
-        }
-      }
+    if (hand.source.hand && hand.tracked.visible && hand.pointer.valid) {
+      // Palm toward the eyes, or working WristOS by hand: no ray, and no fallback to the runtime's.
+      if (!hand.pointer.pointing || hand.nearPanel) return;
+      // The pointer is in the reference space, which is the rig's local space.
+      this.rig.updateWorldMatrix(true, false);
+      ray.origin.copy(hand.pointer.origin).applyMatrix4(this.rig.matrixWorld);
+      ray.direction.copy(hand.pointer.direction).transformDirection(this.rig.matrixWorld);
+      hand.aiming = true;
+      return;
     }
     if (!hand.ctl.visible) return;
+    // A controller near WristOS works it with the glove's fingertip, like a hand.
+    if (!hand.source.hand && hand.nearPanel) return;
     hand.ctl.updateWorldMatrix(true, false);
-    if (hand.source.hand || !hand.mount.visible || !this.gloves.emitter(hand.mount, ray.origin)) ray.origin.setFromMatrixPosition(hand.ctl.matrixWorld);
+    ray.origin.setFromMatrixPosition(hand.ctl.matrixWorld);
     ray.direction.copy(FORWARD).transformDirection(hand.ctl.matrixWorld);
+    // Keep the runtime's pointing ray, as on the Quest, but start it level with the glove's knuckle lens.
+    if (!hand.source.hand && hand.mount.visible && this.gloves.emitter(hand.mount, REACH)) {
+      ray.origin.addScaledVector(ray.direction, REACH.sub(ray.origin).dot(ray.direction));
+    }
     hand.aiming = true;
   }
 
@@ -1657,9 +1733,9 @@ export class XRMode {
   }
 
   private pointWrist(hand: Hand) {
-    // Prefer the runtime's pointing pose when available. It remains usable while the fingers curl.
-    if (hand.selectDown && hand.wristTarget && hand.aiming) {
-      this.os.ray(hand.aim);
+    // Controllers and tracked hands point with the same ray at the wrist and at the scene.
+    if ((hand.selectDown && hand.wristTarget && hand.aiming) || !hand.source?.hand || hand.pointer.valid) {
+      this.os.ray(hand.aiming ? hand.aim : null);
       return this.os.pointedRegion;
     }
     if (hand.ctl.visible) {
@@ -1691,7 +1767,7 @@ export class XRMode {
     if (!hand?.source || hand.consumed || this.gestureBusy) return;
     if (this.os.visible) {
       if (this.typing || this.handsAtKeyboard()) return;
-      const target = hand.wristTarget ?? this.pointWrist(hand);
+      const target = hand.wristTarget ?? (!hand.source.hand && hand.nearPanel ? this.fingerRegion(hand, i) : this.pointWrist(hand));
       hand.wristTarget = null;
       this.active = i;
       if (this.os.click(i, target)) this.pulse(i, 0.25, 15);
@@ -1739,9 +1815,12 @@ export class XRMode {
       const mat = h.laser.material as THREE.MeshBasicMaterial;
       mat.opacity = on ? 0.8 : 0.22;
       mat.color.set(on && (door || floor || pick || this.os.hovering || this.clippy.hovering) ? 0xff2bd6 : 0x00f0ff);
-      const start = h.aim.origin.clone();
-      const distance = on && hit ? hit.clone().sub(start).dot(h.aim.direction) : 6 * this.S;
+      const distance = on && hit ? hit.clone().sub(h.aim.origin).dot(h.aim.direction) : 6 * this.S;
       const end = h.aim.at(Math.max(0, distance), new THREE.Vector3());
+      // Neither the controller's ray nor the shoulder ray of a hand starts on the glove. Draw the laser
+      // from the knuckle lens to where the ray lands, while selection keeps the ray itself.
+      const start = new THREE.Vector3();
+      if (!this.gloves.emitter(h.mount, start)) start.copy(h.aim.origin);
       this.rig.worldToLocal(start);
       const localHit = this.rig.worldToLocal(end);
       const dir = localHit.clone().sub(start);
