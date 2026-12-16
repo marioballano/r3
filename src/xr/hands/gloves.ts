@@ -107,27 +107,6 @@ function surfaces(black: THREE.Texture): Record<string, THREE.Material> {
   };
 }
 
-/**
- * The sleeve out of the cuff: black, fading out towards the elbow. The fade runs along the wrist's
- * rest +Z (in the mesh's bind space) over `range` metres from the wrist, as exported by build.py.
- */
-function sleeveMaterial(black: THREE.Texture, wrist: THREE.Object3D, range: [number, number]): THREE.MeshMatcapMaterial {
-  const m = new THREE.MeshMatcapMaterial({ matcap: black, fog: false, toneMapped: false, transparent: true, depthWrite: false, side: THREE.DoubleSide });
-  const from = wrist.position.clone();
-  const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(wrist.quaternion);
-  m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { uFrom: { value: from }, uAxis: { value: axis }, uRange: { value: new THREE.Vector2(...range) } });
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uFrom;\nuniform vec3 uAxis;\nvarying float vAlong;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vAlong = dot(position - uFrom, uAxis);');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec2 uRange;\nvarying float vAlong;')
-      .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse, opacity * (1.0 - smoothstep(uRange.x, uRange.y, vAlong)) );');
-  };
-  m.customProgramCacheKey = () => 'r3-glove-sleeve';
-  return m;
-}
-
 /** The glow material: a MeshBasicMaterial whose brightness is looked up per bone (uGlow[skinIndex]). */
 function glowMaterial(levels: Float32Array): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({ color: PALETTE.cyan, fog: false, toneMapped: false });
@@ -307,7 +286,7 @@ class Glove {
     this.glow.color.copy(PALETTE.cyan).lerp(PALETTE.magenta, this.hover);
   }
 
-  /** Position the sleeve from the wrist toward an estimated elbow in WebXR reference space. */
+  /** Aim the hidden forearm bone from the wrist toward an estimated elbow in WebXR reference space. It is the touch target for the forearm switch. */
   aimForearm(dt: number, mount: THREE.Object3D, head: THREE.Vector3, rotation: THREE.Quaternion) {
     if (!this.root.visible || !mount.visible) { this.hasArmPose = false; return; }
     const wrist = this.bones.get('wrist')!;
@@ -363,6 +342,7 @@ export class Gloves {
   private readonly pending = new Map<THREE.Object3D, Side>();
   private readonly black = BLACK();
   private readonly mats = surfaces(this.black);
+  private readonly hidden = new THREE.MeshBasicMaterial({ visible: false });
   private panelOrder = 0;
 
   constructor() {
@@ -376,13 +356,12 @@ export class Gloves {
         .then((gltf) => {
           const src = gltf.scene.getObjectByName(`glove-${side}`) ?? gltf.scene.children[0];
           const glove = rigidSkin(src);
-          const range = (src.userData.sleeve as [number, number] | undefined) ?? [0.04, 0.16];
-          const wrist = glove.getObjectByName('wrist')!;
           glove.traverse((o) => {
             const mesh = o as THREE.SkinnedMesh;
             if (!mesh.isSkinnedMesh) return;
             mesh.material = (mesh.material as THREE.Material[]).map((m) => {
-              const mine = m.name === 'glove_sleeve' ? sleeveMaterial(this.black, wrist, range) : this.mats[m.name];
+              // Only the hands are drawn: the sleeve toward the elbow stays hidden.
+              const mine = m.name === 'glove_sleeve' ? this.hidden : this.mats[m.name];
               if (!mine) return m; // glove_glow: replaced per glove
               m.dispose();
               return mine;
@@ -463,7 +442,7 @@ export class Gloves {
     return true;
   }
 
-  /** Bounds of the visible sleeve in world space, from the wrist toward the elbow. */
+  /** Bounds of the forearm in world space, from the wrist toward the elbow. */
   forearmSegment(grip: THREE.Object3D, start: THREE.Vector3, end: THREE.Vector3) {
     const root = this.root(grip);
     const arm = root?.getObjectByName(FOREARM);

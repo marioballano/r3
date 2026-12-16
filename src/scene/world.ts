@@ -1358,6 +1358,19 @@ export class World {
     return { point: ray.at(distance, new THREE.Vector3()), use: () => this.ev.enterTower?.(tower, true) };
   }
 
+  /** Whether an XR ray would land on a door or on something to select, without moving the hover. */
+  xrAims(ray: THREE.Ray) {
+    if (this.xrDoor(ray)) return true;
+    const { xrRay, xrPickOff, hitPoint } = this;
+    this.xrRay = ray;
+    this.xrPickOff = false;
+    const pick = this.pickNow();
+    this.xrRay = xrRay;
+    this.xrPickOff = xrPickOff;
+    this.hitPoint = hitPoint;
+    return !!pick;
+  }
+
   setXrPointer(ray: THREE.Ray | null, onUI = false) {
     this.xrRay = ray;
     this.xrPickOff = onUI;

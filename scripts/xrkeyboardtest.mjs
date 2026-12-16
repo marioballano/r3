@@ -131,9 +131,20 @@ try {
     check(terminal.draft === 'akke !0xF', 'thumb, symbols and HEX: ' + terminal.draft);
     check(!commands.length, 'no accidental Return');
     const withdraw = side => fingers.forEach((name, i) => { joints(side).get(name).pose = rest(side, i); });
+    // A tracked hand ignores the runtime ray and points from its shoulder through the index knuckle.
+    // Out of reach of the panel, which a hand closer than 15 cm works by touch instead.
+    const aimHand = (side, key, target = at(key, 0)) => {
+      const shoulder = xr.hands.find(h => h.source?.handedness === side).pointer.shoulder;
+      const direction = target.clone().sub(shoulder).normalize();
+      const knuckle = target.clone().addScaledVector(direction, -0.3);
+      joints(side).get('index-finger-phalanx-proximal').pose = knuckle.toArray();
+      joints(side).get('wrist').pose = knuckle.addScaledVector(direction, -0.09).toArray();
+    };
     withdraw('left');
     withdraw('right');
-    await frame();
+    aimHand('right', 'char:p');
+    // The pointer filter eases into a direction that jumped in one frame.
+    for (let i = 0; i < 40 && os.pointedRegion !== 'term:char:p'; i++) await frame();
     check(os.pointedRegion === 'term:char:p' && xr.hands.some(h => h.laser.visible && h.dot.visible), 'distance aim returns');
     __xr.select('right');
     check(terminal.draft === 'akke !0xFp', 'distance pinch works once');
@@ -160,6 +171,30 @@ try {
       await frame();
     }
     check(os.tab === statusTab && !keys.mesh.visible, 'index navigation still works after typing');
+    // A hand within reach of the panel has no ray, and pinching on a control presses it.
+    const termTab = os.tabIndex('TERM');
+    const onTab = center(os.screen, 'tab:' + termTab, 0.03);
+    const offset = (x, y, z) => onTab.clone().add(rig.position.clone().set(x, y, z));
+    right.get('index-finger-phalanx-proximal').pose = offset(0, -0.02, 0.07).toArray();
+    right.get('wrist').pose = offset(0, -0.02, 0.16).toArray();
+    right.get('index-finger-tip').pose = onTab.toArray();
+    right.get('thumb-tip').pose = offset(0.012, 0, 0).toArray();
+    const rightHand = xr.hands.find(h => h.source?.handedness === 'right');
+    for (let i = 0; i < 3; i++) await frame();
+    check(rightHand.nearPanel && !rightHand.laser.visible && !rightHand.aiming, 'a hand within reach drops its ray');
+    __xr.select('right');
+    await frame();
+    check(os.tab === termTab, 'pinching on a tab presses it: ' + os.tab);
+    // Whichever hand points at the panel gets the pointer and its dot, not only the first one used.
+    withdraw('right');
+    joints('right').get('index-finger-phalanx-proximal').pose = [0.45, 1.4, -0.28];
+    joints('right').get('wrist').pose = [0.36, 1.4, -0.28];
+    const filesTab = 'tab:' + os.tabIndex('FILES');
+    aimHand('left', null, center(os.screen, filesTab, 0));
+    const leftHand = xr.hands.find(h => h.source?.handedness === 'left');
+    for (let i = 0; i < 40 && os.pointedRegion !== filesTab; i++) await frame();
+    check(xr.hands[xr.active] === leftHand && leftHand.dot.visible && os.pointedRegion === filesTab,
+      'the left hand takes the WristOS pointer: ' + os.pointedRegion);
     os.hide();
     await frame();
     check(world.xrRay && xr.hands.every(h => h.laser.visible), 'closing WristOS restores scene pointing');
